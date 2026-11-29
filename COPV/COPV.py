@@ -62,6 +62,8 @@ BTs = []
 choke_times = []
 times1 = []
 Tins1 = []
+mdot_fails = []
+reg_choke_times = []
 
 x2 = []
 y2 = []
@@ -97,9 +99,9 @@ m_IPA = 9.82 #kg, max
 P_t = 3548704 #Pa, postreg P. inconsistent? come back here
 P_tmin = 6894757.293 #Pa, min P into reg
 T_amb = 300 #K adjust: ambient temperature
-V_uLOx = 0.00340 #m^3
-V_uIPA = 0.00307 #m^3
-V_utotal = 0.00699 #m^3
+V_uLOx = 0.00340 #m^3 nominal
+V_uIPA = 0.00307 #m^3 min
+V_utotal = 0.00699 #m^3 come back here: doesnt fully address Cf, unconservative. should prob use two separate fill_mass calls
 T_b0 = 300 #K adjust: initial bottle temperature
 dt = 0.05 #s
 depl_time = max(m_LOx/mdot_LOx, m_IPA/mdot_IPA) #s
@@ -115,15 +117,18 @@ P_set = 550*6894.757 #adjust: regulator setpoint
 P_ullage_min = 3.4 * 10**6
 P_ullage_max = 750*6894.757
 
-D_orifice = 0.213 #in adjust: orifice diameter
+D_orifice = 0.141 #in adjust: orifice diameter
 A_orifice = ((D_orifice*0.0254/2)**2)*3.141592
-C_d = 0.62 #flow coefficient, check api 520/521
-A_orifice_eff = A_orifice * C_d
+C_df = 0.8 #conservative for PRV failure
+C_dnom = 0.62 #nominal flow, fill pressure calcs
+A_orifice_eff = A_orifice * C_dnom
+A_orifice_fail = A_orifice * C_df
 LID = 0.26*0.0254 #tubing ID in m
 LA = (LID/2)**(2)*3.141592 #tubing area
 P_loss = 0 #pressure loss across orifice
 P_xtol = 1 #Pa
 P_tol = 0.1*6894.757 #Pa, 0.1 psi tolerance on the expulsion end pressure
+rho_n2_stp = propssi("D", "T", 294, "P", 101325, "nitrogen")*0.0283168 #reference T and P for reg flow curve
 
 N2 = CP.AbstractState("HEOS", "Nitrogen")
 def N2_PS(P, S):
@@ -152,7 +157,7 @@ def readCSV(filename, colname):
 
 def fill_mass(V_u, h_in):
     m_0 = V_u * propssi("D", "P", 101325, "T", T_amb, "nitrogen")
-    u_u0 = propssi("UMASS", "T", T_amb, "P", 101325, "air")
+    u_u0 = propssi("UMASS", "T", T_amb, "P", 101325, "nitrogen") #will do GN2 purge
     def f(dm):
         m_ppres = m_0 + dm
         u_f = (m_0*u_u0 + dm*h_in)/m_ppres
@@ -200,9 +205,14 @@ def solve_throatP(Area, h, mdot, S, sonicP, P_b):
 
 def choke(Area, S, h, P_b, sonicP = None):
     if sonicP is None:
-        sonicP = solve_sonic(S, P_b, h, xtol = 1)
+        sonicP = solve_sonic(S, P_b, h)
     st = N2_PS(sonicP, S)
     return Area*st.rhomass()*st.speed_sound() #choke flow rate
+
+def fail_mdot(P_max, T=T_b0):
+    S = propssi("S", "P", P_max, "T", T, "nitrogen")
+    h = propssi("H", "P", P_max, "T", T, "nitrogen")
+    return choke(A_orifice_fail, S, h, P_max)
 
 def solve_recovery(LA, mdot, P_o, v_o, h_0, P_up):
     S = N2_HP(h_0, P_up).smass() #upstream conditions
@@ -333,6 +343,12 @@ def tryP_b0(P_b0):
     all_mdots.append(output["mdots_total"])
     m_useds.append(output["m_used"])
 
+def reg_mdot_max(P_in, T_in, P_set_psig = P_set/6894.757):
+    P_in = P_in/6894.757 - 14.696
+    mdot_out = 0.795*P_set_psig
+    q = np.interp(P_in, [1000, 1308], [332, mdot_out])
+    return q*0.5567e-3*np.sqrt(294.26/T_in)
+
 #trying and plotting COPVs
 def use_bottle(P_b0, V_b): #come back here for orifice (mdot_reg < mdot_total? check reg flow curve)
     time = 0 #s
@@ -383,8 +399,10 @@ def use_bottle(P_b0, V_b): #come back here for orifice (mdot_reg < mdot_total? c
     P_throat = 0
     t_reg = None
     t_choke = None
+    t_reg_choke = None
     min_choke_ratio = np.inf
     min_P_inreg = np.inf
+    min_reg_ratio = np.inf
     P_inreg = P_b
     P_inregs = []
     while (time < depl_time) & (P_inreg > P_tmin ): #come back here: check outputs with check valve and also line flow
@@ -412,6 +430,12 @@ def use_bottle(P_b0, V_b): #come back here for orifice (mdot_reg < mdot_total? c
             P_throat, v_throat = solve_throatP(A_orifice_eff, h_b, mdot_capped, S, sonicP, P_b)
             #deltaP = P_b - P_throat, come back here
             P_inreg = solve_recovery(LA, mdot_capped, P_throat, v_throat, h_b, P_b)
+            mdot_reg_max = reg_mdot_max(P_inreg, T_b)
+            reg_ratio = mdot_reg_max/mdot_total
+            min_reg_ratio = min(reg_ratio, min_reg_ratio)
+            if min_reg_ratio < 1:
+                t_reg_choke = time
+                break
         except ThroatCondenses:
             t_choke = time
             print(f"Orifice condensed at {time:.3f}s and P_b {P_b/6894.757:.0f} psi")
@@ -459,6 +483,8 @@ def use_bottle(P_b0, V_b): #come back here for orifice (mdot_reg < mdot_total? c
         "choke_ratio":min_choke_ratio,
         "t_choke":t_choke,
         "t_reg":t_reg,
+        "t_reg_choke":t_reg_choke,
+        "reg_ratio":min_reg_ratio,
         "P_inregs":P_inregs,
         "T_margin":T_margin,
         "Ps":Ps,
@@ -703,7 +729,7 @@ def solve_fill_up(V_b, P_rating):
             return hi, "ok"
     out = use_bottle(P_fill, V_b)
     if (out["T_bf"] >= T_rating) & (out["time"] >= depl_time) & (out["choke_ratio"] > 1) & (out["P_margin"] > -1*P_tol):
-        if out["T_bf"] >= T_rating:
+        if out["T_f"] >= T_rating:
             return P_fill, "good"
         return P_fill, "ok at burn end"
     else:
@@ -731,13 +757,13 @@ def solve_fill_down(V_b, P_rating):
             return hi, "ok"
     out = use_bottle1(P_fill, V_b)
     if (out["T_bf"] >= T_rating) & (out["time"] >= depl_time) & (out["choke_ratio"] > 1) & (out["P_margin"] > 0):
-        if out["T_bf"] >= T_rating:
+        if out["T_f"] >= T_rating:
             return P_fill, "good"
         return P_fill, "ok at burn end"
     else:
         return P_fill, "ok"
 
-def usebottle(P_fill, V_b, partnum, OD, man, status, weight):
+def usebottle(P_fill, V_b, partnum, OD, man, status, weight, mdot_fail):
     output = use_bottle(P_fill, V_b)
     if output is None:
         print(f"{man} {partnum} skipped")
@@ -755,7 +781,7 @@ def usebottle(P_fill, V_b, partnum, OD, man, status, weight):
     T_b1s1.append(output["T_b1"])
     T_fs1.append(output["T_f"])
     T_bfs.append(output["T_bf"])
-    if (output["T_f"] >= (T_rating+T_tol)) & (output["time"] >= depl_time) & (output["choke_ratio"] > 1) & (output["P_margin"] > -1*P_tol):
+    if (output["T_f"] >= (T_rating+T_tol)) & (output["time"] >= depl_time) & (output["choke_ratio"] > 1) & (output["P_margin"] > -1*P_tol) & (output["reg_ratio"] > 1):
         Tcolors1.append("lightgreen")
     else:
         Tcolors1.append("salmon")
@@ -772,6 +798,8 @@ def usebottle(P_fill, V_b, partnum, OD, man, status, weight):
     BTs.append(output["Ts"])
     times1.append(output["times"])
     choke_mdots1.append(output["mdots_choke"])
+    mdot_fails.append(mdot_fail)
+    reg_choke_times.append(output["t_reg_choke"])
 
 def usebottle1(P_fill, V_b, partnum, OD, man, status, weight):
     output = use_bottle1(P_fill, V_b)
@@ -832,7 +860,8 @@ for P_psi, V_L, partnum, OD, man, weight in zip(P_candidates, V_candidates, part
     print(f"{man} {partnum} upstream\n")
     try:
         P_fill, status = solve_fill_up(V_b, P_psi)# come back here for solver
-        usebottle(P_fill, V_b, partnum, float(OD), man, status, weight)
+        mdot_fail = fail_mdot(P_psi) #failure case, Cd 0.8 instead of 0.62 for max flow to PRVs
+        usebottle(P_fill, V_b, partnum, float(OD), man, status, weight, mdot_fail)
     except (ValueError, ThroatCondenses) as e:
         print(f"{man} {partnum} skipped: {e}")
 
@@ -917,8 +946,8 @@ levels = np.linspace(vmin, vmax, 20)
 if not x1:
     print("All upstream orifice bottles were fried")
 else:
-    points1 = sorted(zip(x1, y1, mdots1, fill_masses1, P_b1s1, T_b1s1, press_masses1, T_fs1, Tcolors1, all_mdots1, excesses, expl_times, part_nums, COPV_ODs, statuses, bweights, BPs, T_bfs, choke_times), key = lambda p: p[12])
-    sorted_x1, sorted_y1, sorted_mdots1, sorted_fill_masses1, sorted_P_b1s1, sorted_Tb1s1, sorted_press_masses1, sorted_T_fs1, sorted_Tcolors1, sorted_all_mdots1, sorted_excesses, sorted_expl_times, sorted_part_nums, sorted_COPV_ODs, sorted_statuses, sorted_weights, sorted_BPs, sorted_T_bfs, sorted_choke_times = zip(*points1, strict = True)
+    points1 = sorted(zip(x1, y1, mdots1, fill_masses1, P_b1s1, T_b1s1, press_masses1, T_fs1, Tcolors1, all_mdots1, excesses, expl_times, part_nums, COPV_ODs, statuses, bweights, BPs, T_bfs, choke_times, mdot_fails, reg_choke_times), key = lambda p: p[12])
+    sorted_x1, sorted_y1, sorted_mdots1, sorted_fill_masses1, sorted_P_b1s1, sorted_Tb1s1, sorted_press_masses1, sorted_T_fs1, sorted_Tcolors1, sorted_all_mdots1, sorted_excesses, sorted_expl_times, sorted_part_nums, sorted_COPV_ODs, sorted_statuses, sorted_weights, sorted_BPs, sorted_T_bfs, sorted_choke_times, sorted_mdot_fails, sorted_reg_choke_times = zip(*points1, strict = True)
     csvname = f"{T_amb}K_upstream{D_orifice}in.csv"
     output_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), "outputs")
     os.makedirs(output_dir, exist_ok=True)
@@ -926,9 +955,9 @@ else:
     with open(csvname, "w", newline="") as f:
         writer = csv.writer(f)
         writer.writerow(["Part_num", "OD_in", "P_b0_psi", "P_b1_psi", "V_b_L", "T_b1_K", "T_bf_K", "T_f_K", "fill_mass_kg", "press_mass_kg", "mdot_LOx_max_kg_s", "mdot_IPA_max_kg_s",
-                        "mdot_total_max_kg_s", "all_mdots_kg_s", "everything_ok", "expl_time_s", "weight_kg", "Ps_psi", "choke_time_s"]) #T_sk?
-        for px, vy, col, (lox, ipa, tot), fm, P1, T1, pm, T_f, amd, ext, pn, od, kg, bps, T_bf, CT in zip(sorted_x1, sorted_y1, sorted_Tcolors1, sorted_mdots1, sorted_fill_masses1, sorted_P_b1s1, sorted_Tb1s1, sorted_press_masses1, sorted_T_fs1, sorted_all_mdots1, sorted_expl_times, sorted_part_nums, sorted_COPV_ODs, sorted_weights, sorted_BPs, sorted_T_bfs, sorted_choke_times):
-            writer.writerow([pn, od, px, P1, vy, T1, T_bf, T_f, fm, pm, lox, ipa, tot, amd, col == "lightgreen", ext, kg, bps, CT])
+                        "mdot_total_max_kg_s", "all_mdots_kg_s", "everything_ok", "expl_time_s", "weight_kg", "Ps_psi", "choke_time_s", "regchoke_time_s" "mdot_fail_kg_s"]) #T_sk?
+        for px, vy, col, (lox, ipa, tot), fm, P1, T1, pm, T_f, amd, ext, pn, od, kg, bps, T_bf, CT, mdf, RCT in zip(sorted_x1, sorted_y1, sorted_Tcolors1, sorted_mdots1, sorted_fill_masses1, sorted_P_b1s1, sorted_Tb1s1, sorted_press_masses1, sorted_T_fs1, sorted_all_mdots1, sorted_expl_times, sorted_part_nums, sorted_COPV_ODs, sorted_weights, sorted_BPs, sorted_T_bfs, sorted_choke_times, sorted_mdot_fails, sorted_reg_choke_times):
+            writer.writerow([pn, od, px, P1, vy, T1, T_bf, T_f, fm, pm, lox, ipa, tot, amd, col == "lightgreen", ext, kg, bps, CT, RCT, mdf])
     
     k_up = find_part(part_nums)
     if k_up is not None:
