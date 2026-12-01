@@ -64,6 +64,7 @@ choke_times = []
 times1 = []
 Tins1 = []
 mdot_fails = []
+mdot_orifice_fails = []
 reg_choke_times = []
 reg_mdots1 = []
 
@@ -120,7 +121,7 @@ V_max = 29 #L cap on volume sweep
 T_rating = 215.15 #K
 T_tol = 0 #K, come back here
 press = "idk"
-P_set = 550*6894.757 #adjust: regulator setpoint 
+P_set = (550+14.7)*6894.757 #adjust: regulator setpoint 
 P_ullage_min = 3.4 * 10**6
 P_ullage_max = 750*6894.757
 
@@ -167,7 +168,7 @@ def fill_mass(V_u, h_in):
     u_u0 = propssi("UMASS", "T", T_amb, "P", 101325, "nitrogen") #will do GN2 purge
     def f(dm):
         m_ppres = m_0 + dm
-        u_f = (m_0*u_u0 + dm*h_in)/m_ppres
+        u_f = (m_0*u_u0 + dm*h_in)/m_ppres #mass energy balance for receiving tank
         N2.update(CP.DmassUmass_INPUTS, m_ppres/V_u, u_f)
         return N2.p() - P_t
     dm_hi = 2*propssi("D", "P", P_t, "T", T_amb, "nitrogen")*V_u #just a safe upper bound, can mostly ignore
@@ -179,20 +180,20 @@ class ThroatCondenses(Exception): #indicates two phase flow
 class OrificeChokes(Exception):
     pass
 
-def solve_sonic(S, P_b, h):
+def solve_sonic(S, P_b, h): #solves for P that gives Mach 1 flow (choke)
     def f(P):
         try:
             st = N2_PS(P, S)
-            A = st.speed_sound()
+            A = st.speed_sound() #sqrt(gamma R T) but for real gas
             hP = st.hmass()
         except ValueError:
             return 1e6
-        return max(0, 2*(h-hP))**(1/2) - A
+        return max(0, 2*(h-hP))**(1/2) - A #valid for steady adiabatic
     hi = 0.9999*P_b
 
     if f(hi) >= 0:
         raise ValueError
-    for frac in (0.4, 0.2, 0.05):
+    for frac in (0.4, 0.2, 0.05): #slowly move the lower bound down while avoiding 2 phase flow
         lo = frac * P_b
         if f(lo) > 0: #low guess is supersonic
             P_fill = optimize.brentq(f, lo, hi, xtol = P_xtol)
@@ -201,7 +202,7 @@ def solve_sonic(S, P_b, h):
             return P_fill
     raise ValueError
 
-def solve_throatP(Area, h, mdot, S, sonicP, P_b):
+def solve_throatP(Area, h, mdot, S, sonicP, P_b): #static P in the orifice so that continuity velocity = isentropic velocity
     def f(P): #velocity
         st = N2_PS(P, S)
         v1 = mdot/(st.rhomass()*Area)
@@ -210,18 +211,18 @@ def solve_throatP(Area, h, mdot, S, sonicP, P_b):
     throat_P = optimize.brentq(lambda P: f(P), sonicP, 0.999999*P_b, xtol = P_xtol)
     return throat_P, mdot/(N2_PS(throat_P, S).rhomass() * Area) #are brackets ok?
 
-def choke(Area, S, h, P_b, sonicP = None):
+def choke(Area, S, h, P_b, sonicP = None): #flow capacity
     if sonicP is None:
         sonicP = solve_sonic(S, P_b, h)
     st = N2_PS(sonicP, S)
-    return Area*st.rhomass()*st.speed_sound() #choke flow rate
+    return Area*st.rhomass()*st.speed_sound()
 
-def fail_mdot(P_max, T):
+def fail_mdot(P_max, T): #failed-reg mdot capacity of orifice at a timestep
     S = propssi("S", "P", P_max, "T", T, "nitrogen")
     h = propssi("H", "P", P_max, "T", T, "nitrogen")
     return choke(A_orifice_fail, S, h, P_max)
 
-def solve_recovery(LA, mdot, P_o, v_o, h_0, P_up):
+def solve_recovery(LA, mdot, P_o, v_o, h_0, P_up): #borda-carnot sudden expansion recovery. h is conserved
     S = N2_HP(h_0, P_up).smass() #upstream conditions
     h_o = N2_PS(P_o, S).hmass() #specific enthalpy thru orifice
     v_o = (2*(h_0-h_o))**(1/2)
@@ -231,7 +232,7 @@ def solve_recovery(LA, mdot, P_o, v_o, h_0, P_up):
     P_d0 = 0 #initial state
     error = 1 #placeholder
     for i in range(50):
-        h_d = h_0 - 0.5*(v_d)**(2)
+        h_d = h_0 - 0.5*(v_d)**(2) #velocity from energy
         P_d = P_o + mdot/(LA)*(v_o-v_d)
         rho_d = N2_HP(h_d, P_d).rhomass()
         v_d = mdot/(rho_d*LA)
@@ -265,12 +266,12 @@ def size_bottle(P_b0, m_usedguess = 2.2): #P_b0 = before prepressurization
         rho_b1 = rho_b0-m_pres/V_b #density after pressurization, before burn
         u_b0 = N2_DS(rho_b0, S).umass() #specfic internal energy before pressurization
         u_b1 = N2_DS(rho_b1, S).umass() #specfic internal energy after pressurization
-        h_in = V_b*(rho_b0*u_b0-rho_b1*u_b1)/m_pres #enthalpy of GN2 going into reg (and out of bottle) during pressurization, J/kg
+        h_in = V_b*(rho_b0*u_b0-rho_b1*u_b1)/m_pres #enthalpy of GN2 going into reg (and out of bottle) during pressurization found by mass energy balance, J/kg
 
         # m_presLOx = fill_mass(V_uLOx, h_in) #no line volume, need to play around with CF. kinda sketch
         # m_presIPA = fill_mass(V_uIPA, h_in)
         # m_pres = m_presLOx * 1.5 + m_presIPA
-        m_pres = fill_mass(V_utotal, h_in)
+        m_pres = CF*fill_mass(V_uLOx, h_in) + fill_mass(V_uIPA, h_in)
 
         rho_b = rho_b0-(m_used+m_pres)/V_b #recalculated after properly solving m_pres
         rho_b1 = rho_b0-m_pres/V_b #this is for the start of burn btw
@@ -350,11 +351,11 @@ def tryP_b0(P_b0):
     all_mdots.append(output["mdots_total"])
     m_useds.append(output["m_used"])
 
-def reg_mdot_max(P_in, T_in, P_set_psig = P_set/6894.757):
+def reg_mdot_max(P_in, T_b, P_set_psig = P_set/6894.757): #use interpolation/formula to find flow capacity of reg at conditions
     P_in = P_in/6894.757 - 14.696
     mdot_out = 0.795*P_set_psig
-    q = np.interp(P_in, [1000, 1308], [332, mdot_out])
-    return q*0.5567e-3*np.sqrt(294.26/T_in)
+    q = np.interp(P_in, [1000, 1308], [332, mdot_out]) #interpolate assuming linear increase of SCFM from 332 to mdot_out
+    return q*0.5567e-3*np.sqrt(294.26/T_b)
 
 #trying and plotting COPVs
 def use_bottle(P_b0, V_b): #come back here for orifice (mdot_reg < mdot_total? check reg flow curve)
@@ -366,6 +367,7 @@ def use_bottle(P_b0, V_b): #come back here for orifice (mdot_reg < mdot_total? c
     mdots_total = []
     mdots_choke = []
     mdots_reg = []
+    mdots_fail = []
     Ps = []
     Ts = []
     Tins = []
@@ -384,7 +386,7 @@ def use_bottle(P_b0, V_b): #come back here for orifice (mdot_reg < mdot_total? c
         rho_b1 = rho_b0-m_pres/V_b
         u_b1 = N2_DS(rho_b1, S).umass()
         h_in = V_b*(rho_b0*u_b0-rho_b1*u_b1)/m_pres
-        m_new = fill_mass(V_utotal, h_in) #can't account for CF_pp of LOx with this
+        m_new = CF*fill_mass(V_uLOx, h_in) + fill_mass(V_uIPA, h_in)
         done = abs(m_pres - m_new) < 0.00001
         m_pres = m_new
         if done:
@@ -413,6 +415,7 @@ def use_bottle(P_b0, V_b): #come back here for orifice (mdot_reg < mdot_total? c
     min_reg_ratio = np.inf
     P_inreg = P_b
     P_inregs = []
+    aborted = False
     while (time < depl_time) & (P_inreg > P_tmin ): #come back here: check outputs with check valve and also line flow
         st = N2_DS(rho_b, S)
         h_b = st.hmass() #isentropic flow, specific H bottle = specific H tanks
@@ -427,29 +430,31 @@ def use_bottle(P_b0, V_b): #come back here for orifice (mdot_reg < mdot_total? c
 
         try:
             sonicP = solve_sonic(S, P_b, h_b)
-            mdot_choke = choke(A_orifice_eff, S, h_b, P_b, sonicP)
+            mdot_choke = choke(A_orifice_eff, S, h_b, P_b, sonicP) #flow capacity at nominal, using Cd 0.62 is conservative bc it requires higher vdot and v so closer to choking
             choke_ratio = mdot_choke/mdot_total
             min_choke_ratio = min(choke_ratio, min_choke_ratio)
+            mdot_orifice_fail = choke(A_orifice_fail, S, h_b, P_b, sonicP) #flow capacity in reg failure
+            mdots_fail.append(mdot_orifice_fail) #mdots thru orifice if reg fails, using Cd 0.8
             if (choke_ratio < 1):
                 t_choke = time
+                aborted = True
                 print(f"Orifice choked at {time:.3f}s and ratio {choke_ratio}")
                 break
             mdot_capped = mdot_total
             P_throat, v_throat = solve_throatP(A_orifice_eff, h_b, mdot_capped, S, sonicP, P_b)
             #deltaP = P_b - P_throat, come back here
-            P_inreg = solve_recovery(LA, mdot_capped, P_throat, v_throat, h_b, P_b)
-            mdot_reg_max = reg_mdot_max(P_inreg, T_b)
+            P_inreg = solve_recovery(LA, mdot_capped, P_throat, v_throat, h_b, P_b) #post recovery static P going into reg
+            mdot_reg_max = reg_mdot_max(P_inreg, T_b) #maximum mdot that the reg can pass with our setpoint at each timestep. must be greater than combined mdot
             reg_ratio = mdot_reg_max/mdot_total
             min_reg_ratio = min(reg_ratio, min_reg_ratio)
-            if min_reg_ratio < 1:
-                t_reg_choke = time
-                break
         except ThroatCondenses:
             t_choke = time
             print(f"Orifice condensed at {time:.3f}s and P_b {P_b/6894.757:.0f} psi")
+            aborted = True
             break
         except ValueError as e:
             print(f"Orifice failed at {time:.3f}s and P_b {P_b/6894.757:.0f} psi: {e}")
+            aborted = True
             break
         min_P_inreg = min(P_inreg, min_P_inreg)
 
@@ -487,8 +492,10 @@ def use_bottle(P_b0, V_b): #come back here for orifice (mdot_reg < mdot_total? c
     # print(f"Total max m dot: {max(mdots_total):.3f}kg/s @ {(mdots_total.index(max(mdots_total))+1)*dt:.3f}s")
     output = {
         "success":True,
-        "P_margin":min_P_inreg-P_tmin,
-        "rho_margin":rho_b-rho_end_eff,
+        "P_b0":P_b0,
+        "T_b0":T_b0,
+        "P_margin":-1e7 if aborted else min_P_inreg-P_tmin,
+        "rho_margin":-1e7 if aborted else rho_b-rho_end_eff,
         "choke_ratio":min_choke_ratio,
         "t_choke":t_choke,
         "t_reg":t_reg,
@@ -515,7 +522,8 @@ def use_bottle(P_b0, V_b): #come back here for orifice (mdot_reg < mdot_total? c
         "mdots_IPA":mdots_IPA,
         "time":time,
         "times":times,
-        "mdots_reg":mdots_reg
+        "mdots_reg":mdots_reg,
+        "mdots_fail":mdots_fail
         }
     return output
 
@@ -733,28 +741,28 @@ def margin(P, V_b, fn, key = "P_margin"):
 def solve_fill_up(V_b, P_rating):
     hi = P_rating #pressure checks for burn time
     out_hi = use_bottle(hi, V_b)
-    if (out_hi is None) or (out_hi["P_margin"] < 0):
+    if (out_hi is None) or (out_hi["P_margin"] < 0): #if rated pressure doesnt work it's all cooked
         return (np.nan, hi, "cooked")
     if margin(P_lo, V_b, use_bottle) >= 0: #good even at lowest pressure
         P_min = P_lo
-    else:
+    else: #if not then solve for the min fill pressure
         P_min = optimize.brentq(lambda P: margin(P, V_b, use_bottle), P_lo, hi, xtol = P_xtol)
 
 #P_min is minimum fill for depl_time burn, P_fill is with 10% margin
-    P_fill = min(1.1*P_min, hi)
-    out = use_bottle(P_fill, V_b)
-    if out is None:
+    P_fill = min(1.1*P_min, hi) #add margin to min fill
+    out = use_bottle(P_fill, V_b) #T checks
+    if out is None: #when not enough gas to pressurize or choke at first timestep
         return (P_min, P_fill, "cooked")
     if out["T_bf"] < T_rating: #need to find a higher fill pressure to meet temp rating (not exact burn time)
-        if out_hi["T_bf"] < T_rating:
+        if out_hi["T_bf"] < T_rating: #if rated pressure doesn't work for temperature it's cooked
             return (P_min, hi, "cooked")
-        try:
+        try: #get exact margin of 0 for T
             P_fill = optimize.brentq(lambda P: use_bottle(P, V_b)["T_bf"]-T_rating, P_fill, hi, xtol = P_xtol)
         except (ValueError, TypeError):
             return (P_min, hi, "ok")
     out = use_bottle(P_fill, V_b)
     if (out["T_bf"] >= T_rating) & (out["time"] >= depl_time) & (out["choke_ratio"] > 1) & (out["P_margin"] > -1*P_tol):
-        if out["T_f"] >= T_rating:
+        if out["T_f"] >= T_rating: #nice
             return (P_min, P_fill, "good")
         return (P_min, P_fill, "ok at burn end")
     else:
@@ -808,7 +816,7 @@ def usebottle(P_min, P_fill, V_b, partnum, OD, man, status, weight):
     T_b1s1.append(output["T_b1"])
     T_fs1.append(output["T_f"])
     T_bfs.append(output["T_bf"])
-    if (output["T_f"] >= (T_rating+T_tol)) & (output["time"] >= depl_time) & (output["choke_ratio"] > 1) & (output["P_margin"] > -1*P_tol) & (output["reg_ratio"] > 1):
+    if (output["T_f"] >= (T_rating+T_tol)) & (output["time"] >= depl_time) & (output["choke_ratio"] > 1) & (output["reg_ratio"] > 1) & (output["P_margin"] > -1*P_tol) & (output["reg_ratio"] > 1):
         Tcolors1.append("lightgreen")
     else:
         Tcolors1.append("salmon")
@@ -827,8 +835,9 @@ def usebottle(P_min, P_fill, V_b, partnum, OD, man, status, weight):
     choke_mdots1.append(output["mdots_choke"])
     reg_choke_times.append(output["t_reg_choke"])
     reg_mdots1.append(output["mdots_reg"])
-    mdot_fail = fail_mdot(output["P_b1"], output["T_b1"]) #orifice mdot during reg failure, Cd 0.8 instead of 0.62 for max flow to PRVs
+    mdot_fail = fail_mdot(output["P_b0"], output["T_b0"]) #orifice mdot during reg failure, Cd 0.8 instead of 0.62 for max flow to PRVs
     mdot_fails.append(mdot_fail)
+    mdot_orifice_fails.append(output["mdots_fail"])
 
 def usebottle1(P_min, P_fill, V_b, partnum, OD, man, status, weight):
     output = use_bottle1(P_fill, V_b)
@@ -1001,10 +1010,10 @@ else:
         with open(csvname2, "w", newline="") as f:
             writer = csv.writer(f)
             writer.writerow(["time_s", "P_b_psi", "T_b_K", "T_in_K",
-                            "mdot_total_kg_s", "mdot_orifice_kg_s", "mdot_max_reg_kg_s",
+                            "mdot_total_kg_s", "mdot_orifice_kg_s", "mdot_orifice_fail_kg_s" "mdot_max_reg_kg_s",
                             "mdot_LOx_kg_s", "mdot_IPA_kg_s"])
-            for t, Pb, Tb, Tin, tot, lox, ipa, choke_md, reg_md in zip(times1[k_up], BPs[k_up], BTs[k_up], Tins1[k_up], all_mdots1[k_up], LOx_mdots1[k_up], IPA_mdots1[k_up], choke_mdots1[k_up], reg_mdots1[k_up]):
-                writer.writerow([t, Pb, Tb, Tin, tot, choke_md, reg_md, lox, ipa])
+            for t, Pb, Tb, Tin, tot, lox, ipa, choke_md, reg_md, fail_md in zip(times1[k_up], BPs[k_up], BTs[k_up], Tins1[k_up], all_mdots1[k_up], LOx_mdots1[k_up], IPA_mdots1[k_up], choke_mdots1[k_up], reg_mdots1[k_up], mdot_orifice_fails[k_up]):
+                writer.writerow([t, Pb, Tb, Tin, tot, choke_md, fail_md, reg_md, lox, ipa])
 
     cf = ax[0,1].contourf(P_grid, V_grid, T_grid, levels=levels, cmap="viridis", zorder=0)
     ax[0,1].contour(P_grid, V_grid, T_grid, levels=[T_rating], colors="red", linewidths=1.5, zorder=2)
