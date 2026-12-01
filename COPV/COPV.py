@@ -8,7 +8,6 @@ import csv
 import os
 import re
 
-#come back here: debug the end temperature or contour being weird
 plt.close()
 x = []
 y = []
@@ -104,12 +103,12 @@ m_LOx = 10*mdot_LOx #kg, nominal
 Vdot_IPA = 0.001086247 #m^3/s, nominal
 mdot_IPA = 0.932 #kg/s
 m_IPA = 9.82 #kg, max
-P_t = (500+14.7)*6894.757 #Pa, postreg P. inconsistent? come back here
+P_t = (500+14.7)*6894.757 #Pa, postreg P
 P_tmin = (1000 + 14.7)*6894.757 #Pa, min P into reg
 T_amb = 300 #K adjust: ambient temperature
 V_uLOx = 0.00340 #m^3 nominal
 V_uIPA = 0.00307 #m^3 min
-V_utotal = 0.00699 #m^3 come back here: doesnt fully address Cf, unconservative. should prob use two separate fill_mass calls
+V_utotal = 0.00699 #m^3
 T_b0 = 300 #K adjust: initial bottle temperature
 dt = 0.05 #s
 depl_time = max(m_LOx/mdot_LOx, m_IPA/mdot_IPA) #s
@@ -358,7 +357,7 @@ def reg_mdot_max(P_in, T_b, P_set_psig = P_set/6894.757): #use interpolation/for
     return q*0.548e-3*np.sqrt(294.26/T_b)
 
 #trying and plotting COPVs
-def use_bottle(P_b0, V_b): #come back here for orifice (mdot_reg < mdot_total? check reg flow curve)
+def use_bottle(P_b0, V_b):
     time = 0 #s
     m_used = 0 #kg
     m_pres = 0.08 #kg, initial guess
@@ -376,9 +375,6 @@ def use_bottle(P_b0, V_b): #come back here for orifice (mdot_reg < mdot_total? c
     rho_b0 = propssi("D", "P", P_b0, "T", T_b0, "nitrogen") #kg/m^3, flow from bottle assumed to be adiabatic
     rho_end = propssi("D", "P", P_tmin, "S", S, "nitrogen") #kg/m^3
 
-    # m_presLOx = fill_mass(V_uLOx, h_in) #no line volume COME BACK HERE
-    # m_presIPA = fill_mass(V_uIPA, h_in)
-    # m_pres = m_presLOx * 1.5 + m_presIPA #add a check on this? come back here, kinda sketch
     m_avail = V_b*(rho_b0-rho_end)
     u_b0 = N2_DS(rho_b0, S).umass()
     for i in range(50):
@@ -392,12 +388,8 @@ def use_bottle(P_b0, V_b): #come back here for orifice (mdot_reg < mdot_total? c
         if done:
             break
 
-    if m_pres > m_avail: #come back here to figure out margin + m_pres
-        return None 
-            # "rho_margin":(m_avail-m_pres)/V_b,
-            # "T_bf":propssi("T", "S", S, "D", rho_end, "nitrogen"),
-            # "m_pres":m_pres
-            
+    if m_pres > m_avail:
+        return None
 
     m_used = 0 #kg
     rho_b = rho_b0-(m_used+m_pres)/V_b #need to recalculate these after m_pres calc
@@ -416,12 +408,12 @@ def use_bottle(P_b0, V_b): #come back here for orifice (mdot_reg < mdot_total? c
     P_inreg = P_b
     P_inregs = []
     aborted = False
-    while (time < depl_time) & (P_inreg > P_tmin ): #come back here: check outputs with check valve and also line flow
+    while (time < depl_time) & (P_inreg > P_tmin ):
         st = N2_DS(rho_b, S)
         h_b = st.hmass() #isentropic flow, specific H bottle = specific H tanks
         T_b = st.T()
         st = N2_HP(h_b, P_t)
-        T_in = st.T() #T going into prop tanks. check this at the end? come back here
+        T_in = st.T() #T going into prop tanks
         rho_in = st.rhomass() #rho GN2 going into tanks
         
         mdot_LOx = Vdot_LOx * CF * rho_in
@@ -441,7 +433,7 @@ def use_bottle(P_b0, V_b): #come back here for orifice (mdot_reg < mdot_total? c
                 break
             mdot_capped = mdot_total
             P_throat, v_throat = solve_throatP(A_orifice_eff, h_b, mdot_capped, S, sonicP, P_b)
-            #deltaP = P_b - P_throat, come back here
+            #deltaP = P_b - P_throat
             P_inreg = solve_recovery(LA, mdot_capped, P_throat, v_throat, h_b, P_b) #post recovery static P going into reg
             mdot_reg_max = reg_mdot_max(P_inreg, T_b) #maximum mdot that the reg can pass with our setpoint at each timestep. must be greater than combined mdot
             reg_ratio = mdot_reg_max/mdot_total
@@ -531,7 +523,7 @@ def use_bottle(P_b0, V_b): #come back here for orifice (mdot_reg < mdot_total? c
         }
     return output
 
-def stagnation_from_static(P, h0, mdot): #come back here: have to account for droop?
+def stagnation_from_static(P, h0, mdot): #accounts for droop
     v = 0.0
     for i in range(50):
         h = h0 - 0.5*(v**(2))
@@ -552,176 +544,6 @@ def stagnation_from_static(P, h0, mdot): #come back here: have to account for dr
     P0 = N2.p()
     return M, P0, S
 
-# def tank_state(P_guess, h_b): #loopy solve: P_tank --> rho into tank --> mdot into tank --> pressure drop and recovery --> P_tank = P_set - loss + recovery
-#     rho_in = N2_HP(h_b, P_guess).rhomass() #rho into tank
-#     mdot_LOx = Vdot_LOx * rho_in * CF
-#     mdot_IPA = Vdot_IPA * rho_in
-#     mdot = mdot_LOx + mdot_IPA
-#     M, P0, S = stagnation_from_static(P_set, h_b, mdot) #nonisentropic flow across reg
-#     sonicP = solve_sonic(S, P0, h_b)
-#     mdot_choke = choke(A_orifice_eff, S, h_b, P0, sonicP)
-#     ratio = mdot_choke/mdot
-#     if ratio <= 1:
-#         raise OrificeChokes(ratio)
-#     P_throat, v_throat = solve_throatP(A_orifice_eff, h_b, mdot, S, sonicP, P0)
-#     #deltaP = P_b - P_throat, come back here
-#     P_intank = solve_recovery(LA, mdot, P_throat, v_throat, h_b, P0)
-#     return P_intank, ratio, mdot, mdot_LOx, mdot_IPA, mdot_choke
-
-
-# def use_bottle1(P_b0, V_b): #come back here for orifice (mdot_reg < mdot_total? check reg flow curve)
-#     time = 0 #s
-#     m_used = 0 #kg
-#     m_pres = 0.08 #kg, initial guess
-#     mdots_LOx = []
-#     mdots_IPA = []
-#     mdots_total = []
-#     mdots_choke = []
-#     mdots_reg = []
-#     Ps = []
-#     Ts = []
-#     Tins = []
-#     times = []
-#     S = propssi("S", "T", T_b0, "P", P_b0, "nitrogen") #J/kgK, flow assumed to be isentropic so specific S stays constant
-#     rho_b0 = propssi("D", "P", P_b0, "T", T_b0, "nitrogen") #kg/m^3, flow from bottle assumed to be adiabatic
-#     rho_end = propssi("D", "P", P_tmin, "S", S, "nitrogen") #kg/m^3
-
-#     # m_presLOx = fill_mass(V_uLOx, h_in) #no line volume COME BACK HERE
-#     # m_presIPA = fill_mass(V_uIPA, h_in)
-#     # m_pres = m_presLOx * 1.5 + m_presIPA #add a check on this? come back here, kinda sketch
-#     m_avail = V_b*(rho_b0-rho_end)
-#     u_b0 = N2_DS(rho_b0, S).umass()
-#     for i in range(50):
-#         m_pres = min(m_pres, m_avail*0.99999)
-#         rho_b1 = rho_b0-m_pres/V_b
-#         u_b1 = N2_DS(rho_b1, S).umass()
-#         h_in = V_b*(rho_b0*u_b0-rho_b1*u_b1)/m_pres
-#         m_new = fill_mass(V_utotal, h_in) #can't account for CF_pp of LOx with this
-#         done = abs(m_pres - m_new) < 0.00001
-#         m_pres = m_new
-#         if done:
-#             break
-
-#     if m_pres > m_avail: #come back here to figure out margin + m_pres
-#         return None
-#             # "rho_margin":(m_avail-m_pres)/V_b,
-#             # "T_bf":propssi("T", "S", S, "D", rho_end, "nitrogen"),
-#             # "m_pres":m_pres
-            
-
-#     m_used = 0 #kg
-#     rho_b = rho_b0-(m_used+m_pres)/V_b #need to recalculate these after m_pres calc
-#     rho_b1 = rho_b0-m_pres/V_b #these are for the start of burn btw
-#     P_b1 = propssi("P", "D", rho_b1, "S", S, "nitrogen")
-#     T_b1 = propssi("T", "P", P_b1, "D", rho_b1, "nitrogen")
-
-#     P_b = P_b1
-#     t_choke = None
-#     t_choke_reg = None
-#     min_reg_ratio = np.inf
-#     min_choke_ratio = np.inf
-#     min_P_intank = np.inf
-#     P_intanks = []
-#     P_guess = P_set
-#     min_P_intank = np.inf
-#     max_P_intank = 0
-#     min_choke_ratio = np.inf
-#     while (time < depl_time) & (rho_b > rho_end): #come back here: check outputs with check valve and also line flow
-#         st = N2_DS(rho_b, S)
-#         h_b = st.hmass() #isentropic flow, specific H bottle = specific H tanks
-#         T_b = st.T()
-#         T_in = N2_HP(h_b, P_t).T() #T going into prop tanks. check this at the end? come back here
-
-#         try:
-#             for i in range(20):
-#                 P_intank, ratio, mdot_total, mdot_LOx, mdot_IPA, mdot_choke = tank_state(P_guess, h_b) #guess P_tank of 400 psi
-#                 if abs(P_guess - P_intank) < 1000:
-#                     break
-#                 P_guess = P_intank
-
-#         except OrificeChokes as e:
-#             t_choke = time
-#             min_choke_ratio = min(e.args[0], min_choke_ratio)
-#             print(f"Orifice choked at {time:.3f}s and ratio {e.args[0]:.2f}")
-#             break
-#         except ThroatCondenses:
-#             print(f"Throat condensed at {time:.3f}s and P_b {P_b/6894.757:.0f} psi")
-#             break
-#         except ValueError as e:
-#             print(f"Orifice failed at {time:.3f}s and P_b {P_b/6894.757:.0f} psi: {e}")
-#             break
-#         min_P_intank = min(P_intank, min_P_intank)
-
-#         mdots_LOx.append(mdot_LOx)
-#         mdots_IPA.append(mdot_IPA)
-#         mdots_total.append(mdot_total)
-#         mdot_reg_max = reg_mdot_max(P_b, T_b)
-#         reg_ratio = mdot_reg_max/mdot_total
-#         min_reg_ratio = min(min_reg_ratio, reg_ratio)
-#         if reg_ratio < 1:
-#             t_reg_choke = time
-#             break
-#         min_choke_ratio = min(min_choke_ratio, ratio)
-#         min_P_intank = min(min_P_intank, P_intank)
-#         max_P_intank = max(max_P_intank, P_intank)
-#         Ps.append(P_b/6894.757)
-#         P_intanks.append(P_intank/6894.757)
-#         Ts.append(T_b) #temp of gn2 in bottle
-#         Tins.append(T_in)
-#         times.append(time)
-#         mdots_choke.append(mdot_choke)
-#         mdots_reg.append(mdot_reg_max)
-
-#         m_used += mdot_total * dt
-#         rho_b = rho_b0-(m_used+m_pres)/V_b #kg/m^3
-#         P_b = N2_DS(rho_b, S).p()
-        
-#         time += dt
-#     if not mdots_total:
-#         return None
-#     T_bf = propssi("T", "S", S, "D", max(rho_b, rho_end), "nitrogen") #end of burn
-#     T_f = propssi("T", "S", S, "D", rho_end, "nitrogen") #end of expulsion
-#     T_margin = T_f - T_rating
-#     m_excess = rho_b * V_b - rho_end * V_b
-
-#     # print(f"m_used: {m_used:.3f} kg in {time:.3f}s")
-#     # print(f"V_b: {1000*V_b:.2f}L, fill mass: {rho_b0*V_b:.3f} kg, pressurization mass: {m_pres:.3f} kg\nP_b0: {P_b0/6894.757:.0f} psi, P_b1: {P_b1/6894.757:.0f} psi, T_b1: {T_b1:.0f} K, T_f: {T_f:.0f} K")
-#     # print(f"LOx max m dot: {max(mdots_LOx):.3f}kg/s @ {(mdots_LOx.index(max(mdots_LOx))+1)*dt:.3f}s")
-#     # print(f"IPA max m dot: {max(mdots_IPA):.3f}kg/s @ {(mdots_IPA.index(max(mdots_IPA))+1)*dt:.3f}s")
-#     # print(f"Total max m dot: {max(mdots_total):.3f}kg/s @ {(mdots_total.index(max(mdots_total))+1)*dt:.3f}s")
-#     output = {
-#         "success":True,
-#         "P_margin":min(min_P_intank - P_ullage_min, P_ullage_max - max_P_intank), #so this becomes difference btwn P_intank and desired ullage pressure
-#         "rho_margin":rho_b-rho_end,
-#         "choke_ratio":min_choke_ratio,
-#         "t_choke":t_choke,
-#         "P_intanks":P_intanks,
-#         "T_margin":T_margin,
-#         "Ps":Ps,
-#         "mdots_LOx_max":max(mdots_LOx),
-#         "mdots_IPA_max":max(mdots_IPA),
-#         "mdots_total_max":max(mdots_total),
-#         "m_excess":m_excess,
-#         "fill_mass":rho_b0*V_b,
-#         "P_b1":P_b1,
-#         "T_b1":T_b1,
-#         "m_pres":m_pres,
-#         "T_f":T_f,
-#         "Tins":Tins,
-#         "Ts":Ts,
-#         "T_bf":T_bf,
-#         "mdots_total":mdots_total,
-#         "mdots_LOx":mdots_LOx,
-#         "mdots_IPA":mdots_IPA,
-#         "mdots_choke":mdots_choke,
-#         "time":time,
-#         "times":times,
-#         "t_reg_choke":t_choke_reg,
-#         "reg_ratio":min_reg_ratio,
-#         "mdots_reg":mdots_reg
-#         }
-#     return output
-
 def endT(P_fill):
     S = propssi("S", "P", P_fill, "T", T_b0, "nitrogen")
     return propssi("T", "P", P_tmin+P_loss, "S", S, "nitrogen")
@@ -729,7 +551,6 @@ def endT(P_fill):
 P_lo = P_tmin*1.1
 P_hi = 5300*6894.757
 
-#come back here, make part of loop
 if (endT(P_lo) > (T_rating + T_tol)) & (endT(P_hi) < (T_rating + T_tol)): #if lower bound meets temp req and upper bound doesnt, solve for greatest upper bound
     P_fillmax = optimize.brentq(lambda P: endT(P) - (T_rating + T_tol), P_lo, P_hi, xtol = 0.1*6894.757)
 else:
@@ -771,35 +592,6 @@ def solve_fill_up(V_b, P_rating):
         return (P_min, P_fill, "ok at burn end")
     else:
         return (P_min, P_fill, "not ok")
-
-# def solve_fill_down(V_b, P_rating):
-#     hi = P_rating
-#     out_hi = use_bottle1(hi, V_b)
-#     if (out_hi is None) or (out_hi["rho_margin"] < 0):
-#         return (np.nan, hi, "cooked")
-#     if margin(P_lo, V_b, use_bottle1, "rho_margin") >= 0: #good even at lowest pressure
-#         P_min = P_lo
-#     else:
-#         P_min = optimize.brentq(lambda P: margin(P, V_b, use_bottle1, "rho_margin"), P_lo, hi)
-
-#     P_fill = min(1.1*P_min, hi)
-#     out = use_bottle1(P_fill, V_b)
-#     if out is None:
-#         return (P_min, P_fill, "cooked")
-#     if out["T_bf"] < T_rating: #need to find a higher fill pressure to meet temp rating (not exact burn time)
-#         if out_hi["T_bf"] < T_rating: #highest fill doesnt meet temp requirement is cooked
-#             return (P_min, hi, "cooked")
-#         try: #try solving for fill P
-#             P_fill = optimize.brentq(lambda P: use_bottle1(P, V_b)["T_bf"]-T_rating, P_fill, hi)
-#         except (ValueError, TypeError):
-#             return (P_min, hi, "ok")
-#     out = use_bottle1(P_fill, V_b)
-#     if (out["T_bf"] >= T_rating) & (out["time"] >= depl_time) & (out["choke_ratio"] > 1) & (out["P_margin"] > 0):
-#         if out["T_f"] >= T_rating:
-#             return (P_min, P_fill, "good")
-#         return (P_min, P_fill, "ok at burn end")
-#     else:
-#         return (P_min, P_fill, "not ok")
 
 def usebottle(P_min, P_fill, V_b, partnum, OD, man, status, weight):
     output = use_bottle(P_fill, V_b)
@@ -843,47 +635,6 @@ def usebottle(P_min, P_fill, V_b, partnum, OD, man, status, weight):
     mdot_fails.append(mdot_fail) #max reg-failure orifice mdot
     mdot_orifice_fails.append(output["mdots_fail"]) #transient reg-failure orifice mdot
 
-# def usebottle1(P_min, P_fill, V_b, partnum, OD, man, status, weight):
-#     output = use_bottle1(P_fill, V_b)
-#     if output is None:
-#         print(f"{man} {partnum} skipped")
-#         return
-#     if (status != "cooked") & (output["t_choke"] is not None):
-#         status = f"{status}, chokes at {output["t_choke"]:.2f}s"
-#     x2.append(P_fill/6894.757293)
-#     y2.append(1000*V_b)
-#     min_fill2.append(P_min/6894.757)
-#     mdots2.append((output["mdots_LOx_max"], output["mdots_IPA_max"], output["mdots_total_max"]))
-#     BPs2.append(output["Ps"])
-#     excesses2.append(output["m_excess"])
-#     fill_masses2.append(output["fill_mass"])
-#     press_masses2.append(output["m_pres"])
-#     P_b1s2.append(output["P_b1"]/6894.757293) #psi
-#     T_b1s2.append(output["T_b1"])
-#     T_fs2.append(output["T_f"])
-#     T_bfs2.append(output["T_bf"])
-#     if (output["T_f"] >= (T_rating+T_tol)) & (output["time"] >= depl_time) & (output["choke_ratio"] > 1) & (output["P_margin"] > 0):
-#         Tcolors2.append("lightgreen")
-#     else:
-#         Tcolors2.append("salmon")
-#     all_mdots2.append(output["mdots_total"])
-#     expl_times2.append(output["time"])
-#     part_nums2.append(f"{man} " + partnum)
-#     COPV_ODs2.append(OD)
-#     statuses2.append(status)
-#     bweights2.append(weight)
-#     choke_times2.append(output["t_choke"])
-#     LOx_mdots2.append(output["mdots_LOx"])
-#     IPA_mdots2.append(output["mdots_IPA"])
-#     Tins2.append(output["Tins"])
-#     BTs2.append(output["Ts"])
-#     times2.append(output["times"])
-#     choke_mdots2.append(output["mdots_choke"])
-#     reg_choke_times2.append(output["t_reg_choke"])
-#     reg_mdots2.append(output["mdots_reg"])
-#     mdot_fail = fail_mdot(output["P_b1"], output["T_b1"]) #failure case, Cd 0.8 instead of 0.62 for max flow to PRVs
-#     mdot_fails2.append(mdot_fail)
-
 P_bsweep = 2000*6894.757293 #Pa, full fill pressure
 while P_bsweep <= 4700*6894.757293: #4700 psi, sweep end
     tryP_b0(P_bsweep)
@@ -906,24 +657,10 @@ for P_psi, V_L, partnum, OD, man, weight in zip(P_candidates, V_candidates, part
     print("---------------------------------------------------------------------------------------")
     print(f"{man} {partnum} upstream\n")
     try:
-        P_min, P_fill, status = solve_fill_up(V_b, P_psi)# come back here for solver
+        P_min, P_fill, status = solve_fill_up(V_b, P_psi)
         usebottle(P_min, P_fill, V_b, partnum, float(OD), man, status, weight)
     except (ValueError, ThroatCondenses) as e:
         print(f"{man} {partnum} skipped: {e}")
-
-# for P_psi, V_L, partnum, OD, man, weight in zip(P_candidates, V_candidates, partnums, ODs, mans, weights, strict=True):
-#     if float(V_L) > V_max:
-#         continue
-#     V_b = float(V_L)/1000
-#     P_psi = P_psi.replace(",", "")
-#     P_psi = float(P_psi)*6894.757
-#     print("---------------------------------------------------------------------------------------")
-#     print(f"{man} {partnum} downstream\n")
-#     try:
-#         P_min_down, P_fill_down, status_down = solve_fill_down(V_b, P_psi)
-#         usebottle1(P_min_down, P_fill_down, V_b, partnum, float(OD), man, status_down, weight)
-#     except (ValueError, ThroatCondenses) as e:
-#         print(f"{man} {partnum} skipped: {e}")
 
 transient_man = "Alsafe" #adjust: manufacturer of COPV to output transient for
 transient_part = "CRPIII-192-20.0-30-T" #adjust: part number of COPV to output transient for
@@ -1045,62 +782,5 @@ else:
         Tbf = sorted_T_bfs[sel.index]
         sel.annotation.set_text(f"{name}\n{OD:.3f} in OD\n{V:.2f} L tank\nstatus: {stat}\n{P:.0f} psi full\n{Tbf:.0f}K burn end\n{TF:.0f}K expulsion end\n{LOx:.3f} kg/s LOx\n{IPA:.3f} kg/s IPA\n{total:.3f} kg/s total\n{T:.3f}s expulsion time\n{EX:.3f}kg excess mass")
         sel.annotation.get_bbox_patch().set(fc="lightgreen", alpha=1)
-
-
-# if not x2:
-#     print("All downstream orifice bottles were fried")
-# else:
-#     points2 = sorted(zip(x2, y2, mdots2, fill_masses2, P_b1s2, T_b1s2, press_masses2, T_fs2, Tcolors2, all_mdots2, excesses2, expl_times2, part_nums2, COPV_ODs2, statuses2, bweights2, BPs2, T_bfs2, choke_times2, mdot_fails2, reg_choke_times2, min_fill2), key = lambda p: p[12])
-#     sorted_x2, sorted_y2, sorted_mdots2, sorted_fill_masses2, sorted_P_b1s2, sorted_Tb1s2, sorted_press_masses2, sorted_T_fs2, sorted_Tcolors2, sorted_all_mdots2, sorted_excesses2, sorted_expl_times2, sorted_part_nums2, sorted_COPV_ODs2, sorted_statuses2, sorted_weights2, sorted_BPs2, sorted_T_bfs2, sorted_choke_times2, sorted_mdot_fails2, sorted_reg_choke_times2, sorted_min_fill2 = zip(*points2, strict = True)
-#     csvname1 = f"{T_amb}K_downstream{D_orifice}in.csv"
-#     output_dir1 = os.path.join(os.path.dirname(os.path.abspath(__file__)), "outputs")
-#     os.makedirs(output_dir1, exist_ok=True)
-#     csvname1 = os.path.join(output_dir1, csvname1)
-#     with open(csvname1, "w", newline="") as f:
-#         writer = csv.writer(f)
-#         writer.writerow(["Part_num", "OD_in", "min_fill_psi", "P_b0_psi", "P_b1_psi", "V_b_L", "T_b1_K", "T_bf_K", "T_f_K", "fill_mass_kg", "press_mass_kg", "mdot_LOx_max_kg_s", "mdot_IPA_max_kg_s",
-#                         "mdot_total_max_kg_s", "all_mdots_kg_s", "everything_ok", "expl_time_s", "weight_kg", "Ps_psi", "choke_time_s", "regchoke_time_s", "mdot_fail_kg_s"])
-#         for px, vy, col, (lox, ipa, tot), fm, P1, T1, pm, T_f, amd, ext, pn, od, kg, bps, T_bf, CT, mdf, RCT, mf in zip(sorted_x2, sorted_y2, sorted_Tcolors2, sorted_mdots2, sorted_fill_masses2, sorted_P_b1s2, sorted_Tb1s2, sorted_press_masses2, sorted_T_fs2, sorted_all_mdots2, sorted_expl_times2, sorted_part_nums2, sorted_COPV_ODs2, sorted_weights2, sorted_BPs2, sorted_T_bfs2, sorted_choke_times2, sorted_mdot_fails2, sorted_reg_choke_times2, sorted_min_fill2):
-#             writer.writerow([pn, od, mf, px, P1, vy, T1, T_bf, T_f, fm, pm, lox, ipa, tot, amd, col == "lightgreen", ext, kg, bps, CT, RCT, mdf])
-
-    # k_down = find_part(part_nums2)
-    # if k_down is not None:
-    #     csvname3 = f"{T_amb}K_{safe_name(part_nums2[k_down])}_downstream{D_orifice}in_transient.csv"
-    #     output_dir3 = os.path.join(os.path.dirname(os.path.abspath(__file__)), "transient_outputs")
-    #     os.makedirs(output_dir3, exist_ok=True)
-    #     csvname3 = os.path.join(output_dir3, csvname3)
-    #     with open(csvname3, "w", newline="") as f:
-    #         writer = csv.writer(f)
-    #         writer.writerow(["time_s", "P_b_psi", "T_b_K", "T_in_K",
-    #                         "mdot_total_kg_s", "mdot_orifice_kg_s", "mdot_max_reg_kg_s",
-    #                         "mdot_LOx_kg_s", "mdot_IPA_kg_s"])
-    #         for t, Pb, Tb, Tin, tot, lox, ipa, choke_md, reg_md in zip(times2[k_down], BPs2[k_down], BTs2[k_down], Tins2[k_down], all_mdots2[k_down], LOx_mdots2[k_down], IPA_mdots2[k_down], choke_mdots2[k_down], reg_mdots2[k_down]):
-    #             writer.writerow([t, Pb, Tb, Tin, tot, choke_md, reg_md, lox, ipa])
-
-
-    # cf1 = ax[1,1].contourf(P_grid, V_grid, T_grid, levels=levels, cmap="viridis", zorder=0)
-    # ax[1,1].contour(P_grid, V_grid, T_grid, levels=[T_rating], colors="red", linewidths=1.5, zorder=2)
-    # fig.colorbar(cf, ax=ax[1,1], label = "T_f (K)")
-    # ax[1,1].plot(sorted_x, sorted_y, color = "gray", linestyle = "-", zorder = 3)
-    # sc3 = ax[1,1].scatter(sorted_x2, sorted_y2, c=sorted_Tcolors2, edgecolor = "white", linewidth = 1, s = 60, zorder = 4)
-    # ax[1,1].set_ylim(V_grid[0], V_max)
-
-    # ax[1,1].set_title(f"COPV options on temperature map orifice downstream")
-
-    # cursor4 = mplcursors.cursor(sc3, hover=mplcursors.HoverMode.Transient)
-    # @cursor4.connect("add")
-    # def on_add(sel):
-    #     name = sorted_part_nums2[sel.index]
-    #     OD = sorted_COPV_ODs2[sel.index]
-    #     LOx, IPA, total = sorted_mdots2[sel.index]
-    #     P = sorted_x2[sel.index]
-    #     V = sorted_y2[sel.index]
-    #     TF = sorted_T_fs2[sel.index]
-    #     EX = sorted_excesses2[sel.index]
-    #     T = sorted_expl_times2[sel.index]
-    #     stat = sorted_statuses2[sel.index]
-    #     Tbf = sorted_T_bfs2[sel.index]
-    #     sel.annotation.set_text(f"{name}\n{OD:.3f} in OD\n{V:.2f} L tank\nstatus: {stat}\n{P:.0f} psi full\n{Tbf:.0f}K burn end\n{TF:.0f}K expulsion end\n{LOx:.3f} kg/s LOx\n{IPA:.3f} kg/s IPA\n{total:.3f} kg/s total\n{T:.3f}s expulsion time\n{EX:.3f}kg excess mass")
-    #     sel.annotation.get_bbox_patch().set(fc="lightgreen", alpha=1)
 
 plt.show()
