@@ -1010,7 +1010,7 @@ else:
         with open(csvname2, "w", newline="") as f:
             writer = csv.writer(f)
             writer.writerow(["time_s", "P_b_psi", "T_b_K", "T_in_K",
-                            "mdot_total_kg_s", "mdot_orifice_kg_s", "mdot_orifice_fail_kg_s" "mdot_max_reg_kg_s",
+                            "mdot_total_kg_s", "mdot_orifice_kg_s", "mdot_orifice_fail_kg_s", "mdot_max_reg_kg_s",
                             "mdot_LOx_kg_s", "mdot_IPA_kg_s"])
             for t, Pb, Tb, Tin, tot, lox, ipa, choke_md, reg_md, fail_md in zip(times1[k_up], BPs[k_up], BTs[k_up], Tins1[k_up], all_mdots1[k_up], LOx_mdots1[k_up], IPA_mdots1[k_up], choke_mdots1[k_up], reg_mdots1[k_up], mdot_orifice_fails[k_up]):
                 writer.writerow([t, Pb, Tb, Tin, tot, choke_md, fail_md, reg_md, lox, ipa])
