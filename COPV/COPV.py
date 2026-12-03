@@ -66,6 +66,7 @@ mdot_fails = []
 mdot_orifice_fails = []
 reg_choke_times = []
 reg_mdots1 = []
+rho_ins1 = []
 
 # x2 = []
 # y2 = []
@@ -407,6 +408,7 @@ def use_bottle(P_b0, V_b):
     min_reg_ratio = np.inf
     P_inreg = P_b
     P_inregs = []
+    rho_ins = []
     aborted = False
     while (time < depl_time) & (P_inreg > P_tmin ):
         st = N2_DS(rho_b, S)
@@ -467,6 +469,7 @@ def use_bottle(P_b0, V_b):
         mdots_choke.append(mdot_choke)
         mdots_reg.append(mdot_reg_max)
         mdots_fail.append(mdot_orifice_fail) #mdots thru orifice if reg fails, using Cd 0.8
+        rho_ins.append(rho_in)
 
         m_used += mdot_total * dt
         rho_b = rho_b0-(m_used+m_pres)/V_b #kg/m^3
@@ -519,7 +522,8 @@ def use_bottle(P_b0, V_b):
         "time":time,
         "times":times,
         "mdots_reg":mdots_reg,
-        "mdots_fail":mdots_fail
+        "mdots_fail":mdots_fail,
+        "rho_ins":rho_ins
         }
     return output
 
@@ -634,6 +638,7 @@ def usebottle(P_min, P_fill, V_b, partnum, OD, man, status, weight):
     mdot_fail = fail_mdot(output["P_b0"], output["T_b0"]) #orifice mdot during reg failure, Cd 0.8 instead of 0.62 for max flow to PRVs
     mdot_fails.append(mdot_fail) #max reg-failure orifice mdot
     mdot_orifice_fails.append(output["mdots_fail"]) #transient reg-failure orifice mdot
+    rho_ins1.append(output["rho_ins"])
 
 P_bsweep = 2000*6894.757293 #Pa, full fill pressure
 while P_bsweep <= 4700*6894.757293: #4700 psi, sweep end
@@ -750,11 +755,11 @@ else:
         csvname2 = os.path.join(output_dir2, csvname2)
         with open(csvname2, "w", newline="") as f:
             writer = csv.writer(f)
-            writer.writerow(["time_s", "P_b_psi", "T_b_K", "T_in_K",
+            writer.writerow(["time_s", "P_b_psi", "T_b_K", "T_in_K", "rho_in_kg_m3",
                             "mdot_total_kg_s", "mdot_orifice_kg_s", "mdot_orifice_fail_kg_s", "mdot_max_reg_kg_s",
                             "mdot_LOx_kg_s", "mdot_IPA_kg_s"])
-            for t, Pb, Tb, Tin, tot, lox, ipa, choke_md, reg_md, fail_md in zip(times1[k_up], BPs[k_up], BTs[k_up], Tins1[k_up], all_mdots1[k_up], LOx_mdots1[k_up], IPA_mdots1[k_up], choke_mdots1[k_up], reg_mdots1[k_up], mdot_orifice_fails[k_up]):
-                writer.writerow([t, Pb, Tb, Tin, tot, choke_md, fail_md, reg_md, lox, ipa])
+            for t, Pb, Tb, Tin, tot, lox, ipa, choke_md, reg_md, fail_md, rho_in in zip(times1[k_up], BPs[k_up], BTs[k_up], Tins1[k_up], all_mdots1[k_up], LOx_mdots1[k_up], IPA_mdots1[k_up], choke_mdots1[k_up], reg_mdots1[k_up], mdot_orifice_fails[k_up], rho_ins1[k_up]):
+                writer.writerow([t, Pb, Tb, Tin, rho_in, tot, choke_md, fail_md, reg_md, lox, ipa])
 
     cf = ax[0,1].contourf(P_grid, V_grid, T_grid, levels=levels, cmap="viridis", zorder=0)
     ax[0,1].contour(P_grid, V_grid, T_grid, levels=[T_rating], colors="red", linewidths=1.5, zorder=2)
