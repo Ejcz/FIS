@@ -1,125 +1,124 @@
 from CoolProp.CoolProp import PropsSI as propssi
-from scipy import integrate, optimize, constants
+from scipy import constants
+from scipy.optimize import brentq
 import csv
+import ast
+import os
 
-GN2_R = 296.84 #J/kgK
-P_0 = 3500*6894.757 #upstream pressure
-T_0 = 316 #K
-setP = 550*6894.757 #set pressure
-S_y = 25000*6894.757
-UTS = 70000*6894.757
 
-mdot = 0.31308797 #kg/s, max mdot timestep. wont be fully accurate, need to use m dot from COPV.py after selection. COME BACK HERE
-mdot1 = 0.2026508758 #kg/s, initial timestep
+P_set = 550*6894.757 #reg setpoint
+P_f = 1.1*P_set #overpressure, less conservative than P_set tho
+dt = 0.05 #s
 
-#upstream stag @ max mdot
-T_u = 200 #K
-P_u = 1108*6894.757 #Pa
-#upstream stag @ first timestep
-T_u1 = 316.48 #K
-P_u1 = 3220*6894.757 #Pa
-#downstream stag @ max mdot
-T_d = 195.17 #K
-P_d = setP #Pa
-#downstream stag @ first timestep
-T_d1 = 316 #K
-P_dF = 1.1*setP #failure downstream pressure
+S_y = 25000*6894.757 #yield strength
+UTS = 70000*6894.757 #UTS
 
-def getfloat(prompt):
-    while True:
-        try:
-            return float(input(prompt))
-        except ValueError:
-            print("Pls try again: ")
+#adjust: dimensions in inches
+OD_up = 0.5
+t_up = 0.12
+ID_up = OD_up-2*t_up
+OD_down = 0.5
+t_down = 0.028
+ID_down = OD_down-2*t_down
 
-def linesize():
-    OD = getfloat("Line OD (in): ")
-    thickness = getfloat("Thickness (in): ")
-    ID = OD - 2*thickness
+rho_oks = []
+COPVs = []
+machs = []
+up_SF_ys = []
+up_SF_bs = []
+down_SF_ys = []
+down_SF_bs = []
+
+def readCSV(filename, colname):
+    data = []
+    with open(filename, newline="") as f:
+        rows = list(csv.reader(f))
+    col = rows[0].index(colname)
+    rows = rows[1:]
+    for row in rows:
+        data.append(row[col])
+    return data
+
+def size(OD, ID):
     OD *= 0.0254
     ID *= 0.0254
-
     area = constants.pi*((ID/2)**2)
-    P_y = S_y*((OD**2)-(ID**2))/((OD**2)+(ID**2)) #yield pressure
-    P_b = UTS*((OD**2)-(ID**2))/((OD**2)+(ID**2)) #burst pressure
-    return area, P_y, P_b, OD, ID, thickness
 
-def calcMach_Kappa(P0, T0, mdot, area):
-    M_guess = 0.3
-    rho0 = propssi("D", "P", P0, "T", T0, "nitrogen")
+    P_y = S_y*((OD**2)-(ID**2))/(2*(OD**2)) #tresca yield pressure
+    P_b = UTS*((OD**2)-(ID**2))/(2*(OD**2)) #tresca burst pressure
 
-    k = propssi("D", "P", P0, "T", T0, "nitrogen")*(propssi("A", "P", P0, "T", T0, "nitrogen")**2)/P0
-    P = P0/(1+(k-1)/2*(M_guess**2))**(k/(k-1))
-    T = T0/(1+(k-1)/2*(M_guess**2))
-    rho = rho0/(1+(k-1)/2*(M_guess**2))**(1/(k-1))
+    return area, P_y, P_b
 
-    velo = (mdot/rho)/area
-    A = propssi("A", "T", T, "P", P, "nitrogen")
-    M = velo/A
-    error = abs(M_guess-M)
-
-    for i in range(200):
-        if error < 0.0001:
-            break
-        k = propssi("D", "P", P, "T", T, "nitrogen")*(propssi("A", "P", P, "T", T, "nitrogen")**2)/P
-        P = P0/(1+(k-1)/2*(M**2))**(k/(k-1))
-        T = T0/(1+(k-1)/2*(M**2))
-        rho = rho0/(1+(k-1)/2*(M**2))**(1/(k-1))
-    
-        velo = (mdot/rho)/area
-        A = propssi("A", "T", T, "P", P, "nitrogen")
-        M0=M
-        M = velo/A
-        error = abs(M0-M)
-    else:
-        M = "did not converge"
+def calcMach(P0, h0, S0, mdot, area):
+    def residual(P):
+        h = propssi("HMASS", "S", S0, "P", P, "nitrogen")
+        rho = propssi("D", "S", S0, "P", P, "nitrogen")
+        return rho*max(2*(h0-h), 0)**(1/2)*area-mdot
+    P = brentq(residual, 0.5*P0, P0*(0.999999)) #upper bound of sweep is this to avoid negative sqrt for velocity during rounding
+    h = propssi("HMASS", "S", S0, "P", P, "nitrogen")
+    A = propssi("A", "P", P, "S", S0, "nitrogen")
+    v = (2*(h0-h))**(1/2)
+    M = v/A
     return M
 
-while True:
-    size = linesize()
-    area = size[0]
-    P_y = size[1]
-    P_b = size[2]
-    OD = size[3]
-    ID = size[4]
-    thickness = size[5]
+filedir = "C:/Users/Chris/Documents/Github/FIS/COPV/outputs/" #adjust: CSV file directory
+filename = input("Filename: ")
+if not filename.endswith(".csv"):
+    filename += ".csv"
+filepath = filedir + filename
 
-    type = input("Upstream or downstream: ")
-    while type.lower() != "upstream" and type.lower() != "downstream":
-        type = input("Upstream or downstream: ")
+mdots_raw = readCSV(filepath, "all_mdots_kg_s")
+T_b1s = readCSV(filepath, "T_b1_K") #come back here
+P_b0s = readCSV(filepath, "P_b0_psi")
+P_b1s = readCSV(filepath, "P_b1_psi")
+V_bs = readCSV(filepath, "V_b_L")
+m_fills = readCSV(filepath, "fill_mass_kg")
+m_presses = readCSV(filepath, "press_mass_kg")
+COPVs = readCSV(filepath, "Part_num")
 
-    if type.lower() == "upstream":
-        M = calcMach_Kappa(P_u, T_u, mdot, area)
-        P_Sy = P_y/P_u
-        P_Sb = P_b/P_u
-        print(f"Upstream normal operation max mdot using kappa: M={M:.3f}, Yield={P_Sy:.3f}, Burst={P_Sb:.3f}")
+up_area, up_P_y, up_P_b = size(OD_up, ID_up)
+down_area, down_P_y, down_P_b = size(OD_down, ID_down)
 
-        M = calcMach_Kappa(P_u1, T_u1, mdot1, area)
-        P_Sy = P_y/P_u1
-        P_Sb = P_b/P_u1
-        print(f"Upstream normal operation first timestep using kappa: M={M:.3f}, Yield={P_Sy:.3f}, Burst={P_Sb:.3f}")
-    
-    elif type.lower() == "downstream":
-        M = calcMach_Kappa(P_d, T_d, mdot, area)
-        P_Sy = P_y/P_d
-        P_Sb = P_b/P_d
-        print(f"Downstream normal operation max mdot using kappa: M={M:.3f}, Yield={P_Sy:.3f}, Burst={P_Sb:.3f}")
+for i in range(len(COPVs)):
+    up_machs = []
+    down_machs = []
 
-        M = calcMach_Kappa(P_d, T_d1, mdot1, area)
-        P_Sy = P_y/P_d
-        P_Sb = P_b/P_d
-        print(f"Downstream normal operation first timestep using kappa: M={M:.3f}, Yield={P_Sy:.3f}, Burst={P_Sb:.3f}")
+    COPV = COPVs[i]
+    mdots = ast.literal_eval(mdots_raw[i])
+    T_b1 = float(T_b1s[i])
+    P_b0 = float(P_b0s[i])*6894.757
+    P_b1 = float(P_b1s[i])*6894.757
+    V_b = float(V_bs[i])/1000
+    S_b0 = propssi("S", "P", P_b1, "T", T_b1, "nitrogen") #come back here
+    m_b = float(m_fills[i]) - float(m_presses[i])
 
-        M = calcMach_Kappa(P_dF, T_d, mdot, area)
-        P_Sy = P_y/P_dF
-        P_Sb = P_b/P_dF
-        print(f"Downstream failure max mdot using kappa: M={M:.3f}, Yield={P_Sy:.3f}, Burst={P_Sb:.3f}")
+    for mdot in mdots:
+        #upstream
+        rho_b = m_b/V_b
+        P_bot = propssi("P", "S", S_b0, "D", rho_b, "nitrogen")
+        h_0 = propssi("HMASS", "S", S_b0, "D", rho_b, "nitrogen") #flow across reg is nonisentropic but is isenthalpic
+        up_machs.append(calcMach(P_bot, h_0, S_b0, mdot, up_area))
 
-        M = calcMach_Kappa(P_dF, T_d1, mdot1, area)
-        P_Sy = P_y/P_dF
-        P_Sb = P_b/P_dF
-        print(f"Downstream failure first timestep using kappa: M={M:.3f}, Yield={P_Sy:.3f}, Burst={P_Sb:.3f}")
-    print("----------------------------------------------------------------------------------------")
+        #downstream
+        S_down = propssi("S", "HMASS", h_0, "P", P_set, "nitrogen") #no fanno flow btw. come back here
+        down_machs.append(calcMach(P_set, h_0, S_down, mdot, down_area))
+        #rho_d = propssi("D", "P", P_set, "T", , "nitrogen")
+        
+        m_b -= mdot*dt
+    machs.append([max(up_machs),max(down_machs)])
+    up_SF_ys.append(up_P_y/P_b0)
+    up_SF_bs.append(up_P_b/P_b0)
+    down_SF_ys.append(down_P_y/P_f)
+    down_SF_bs.append(down_P_b/P_f)
 
+T_amb = filename[0:3]
+output_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), "outputs")
+os.makedirs(output_dir, exist_ok=True)
+csvname = os.path.join(output_dir, f"{T_amb}K_{OD_up}in_{t_up}in_{OD_down}in_{t_down}in.csv")
+with open(csvname, "w", newline="") as f:
+    writer = csv.writer(f)
+    writer.writerow(["Part_num", "up_mach", "down_mach", "up_SF_y", "up_SF_b", "down_SF_y", "down_SF_b"])
+    for i in range(len(COPVs)): #come back here
+        writer.writerow([COPVs[i], machs[i][0], machs[i][1], up_SF_ys[i], up_SF_bs[i], down_SF_ys[i], down_SF_bs[i]])
 
 
