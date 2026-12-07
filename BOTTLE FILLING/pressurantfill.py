@@ -11,13 +11,13 @@ import os
 PSI = 6894.757
 SCFM = 5.475e-4 #kg/s to SCFM @294.3K and 14.7 psia
 T_amb, P_amb = 300, 101325 #adjust: T_amb
-T_ref = 294.15
 P_ref = 101325
-rho_ref = propssi("D", "P", P_ref, "T", T_ref, "nitrogen")
 dt = 0.25
-P_target_eq_g = 3550 * PSI #target COPV pressure at ambient temp equilibrium (psig)
+P_target_eq_g = 3550 * PSI #adjust: based on T_amb. target COPV pressure at ambient temp equilibrium (psig)
+P_set_max = 4100 #adjust: max set pressure
 dP_eq_swap = 25 * PSI #swap tolerance btwn bottle and COPV
 t_swap_s = 120.0 #adjust: pause time between bottle 1 and 2
+t_step_s = 45.0 #adjust: time between setpoint increase
 t_total_min = 15.0 # total sim time (fill + post-fill cooling/warming hold), min
 
 ####################################################################################################
@@ -108,12 +108,12 @@ def make_vessel(V, m_wall, A_in, A_out, h_in, h_out, m_gas, T0=T_amb, c_w=C_316S
     return dict(V=V, m=m_gas, U=m_gas * N2.umass(), T_w=T0,
                 m_w=m_wall, c_w=c_w, A_in=A_in, A_out=A_out, h_in=h_in, h_out=h_out)
 
-#assuming filled to rated pressure, come back here
-def bottle_from_rating(V_w, P_rated_gauge, m_wall, A_in, A_out, h_in, h_out,
-                       T_fill=T_ref, T_now=T_amb, c_w=C_316SS):
-    N2.update(CP.PT_INPUTS, P_rated_gauge + P_amb, T_fill)
-    m = V_w * N2.rhomass()
-    return make_vessel(V_w, m_wall, A_in, A_out, h_in, h_out, m, T_now, c_w)
+SV_LINDE = 0.8673  # m3/kg, linde catalogue.pdf | p.5
+#bottle gas mass fixed by Linde catalog contents; pressure set by T_amb
+def bottle_from_contents(V_w, contents_m3, m_wall, A_in, A_out, h_in, h_out,
+                         T_now=T_amb, c_w=C_316SS):
+    return make_vessel(V_w, m_wall, A_in, A_out, h_in, h_out,
+                       contents_m3 / SV_LINDE, T_now, c_w)
 
 def gas_state(v):
     return state_mU(v["m"], v["U"], v["V"])
@@ -133,17 +133,16 @@ def step_vessel(v, dm, dH, dt, h_in=None):
     v["U"] += dH + Q_gw * dt
     v["T_w"] += (-Q_gw + Q_wa) / (v["m_w"] * v["c_w"]) * dt
 
-#bottle 2 (500)
-def make_size500(h_in=HTC["bottle_flow"]): # Linde 500 / 6K: 43L, 6000 psig, 121 kg
-    return bottle_from_rating(0.043, 6000 * PSI, m_b2, SA_in2, SA_out2, h_in, HTC["bottle_amb"])
+def make_size500(h_in=HTC["bottle_flow"]): # Linde 500: 43 L, 13.70 m3, 121 kg
+    return bottle_from_contents(0.043, 13.70, m_b2, SA_in2, SA_out2, h_in, HTC["bottle_amb"])
 
 #smaller option, may not work
-def make_size80(h_in=HTC["bottle_flow"]):  # Linde 80: 17L, 2015 psig, 29 kg
-    return bottle_from_rating(0.017, 2015 * PSI, m_b1, SA_in1, SA_out1, h_in, HTC["bottle_amb"])
+def make_size80(h_in=HTC["bottle_flow"]):  # Linde 80: 17 L, 2.25 m3, 29 kg
+    return bottle_from_contents(0.017, 2.25, m_b1, SA_in1, SA_out1, h_in, HTC["bottle_amb"])
 
 #bottle 1 (HT)
-def make_sizeHT(h_in=HTC["bottle_flow"]): # Linde HT: 50L, 4500 psig, 83 kg
-    return bottle_from_rating(0.050, 4500 * PSI, 83.0,
+def make_sizeHT(h_in=HTC["bottle_flow"]): # Linde HT: 50 L, 11.80 m3, 83 kg
+    return bottle_from_contents(0.050, 11.80, 83.0,
                               2 * np.pi * 0.112 * 1.49, 2 * np.pi * 0.125 * 1.49,
                               h_in, HTC["bottle_amb"])
 
@@ -152,8 +151,8 @@ def make_copv(h_in=HTC["copv_fill"]):
     return make_vessel(0.020, m_COPV, SA_inCOPV, SA_outCOPV, h_in, HTC["copv_amb"], 0.020 * N2.rhomass())
 
 #target an mdot to throttle to and change setpoint at steps to hit that mdot
-def run_fill_stepped(bottle_makers, P_set0_g=300 * PSI, dP_step_g=500 * PSI, t_step=60.0,
-                     P_target_eq_g=P_target_eq_g, P_set_max_g=4350 * PSI,
+def run_fill_stepped(bottle_makers, P_set0_g=300 * PSI, dP_step_g=500 * PSI, t_step=t_step_s,
+                     P_target_eq_g=P_target_eq_g, P_set_max_g=P_set_max * PSI, #adjust: max setpoint
                      dP_switch=dP_eq_swap, t_swap=t_swap_s, t_total=t_total_min * 60.0, t_max=1800.0):
     bottles = [fn() for fn in bottle_makers]
     copv = make_copv()
@@ -258,28 +257,33 @@ for dP_psi, t_s in [(300, 30), (400, 45), (500, 45), (500, 60), (1000, 120)]:
 
 #transient plot for scheduled steps
 res = run_fill_stepped(bottles_cfg, P_set0_g=300 * PSI, dP_step_g=500 * PSI,
-                       t_step=60.0, t_swap=t_swap_s, t_total=t_total_min * 60.0)
-save_transient_csv(res, f"{T_amb}K_HTto500_500psi_60s_{t_total_min:.0f}min.csv")
+                       t_step=t_step_s, t_swap=t_swap_s, t_total=t_total_min * 60.0)
+save_transient_csv(res, f"{T_amb}K_HTto500_500psi_{t_step_s}s_{t_total_min:.0f}min.csv")
 h = res["hist"]
 fig, ax = plt.subplots(2, 1, figsize=(9, 7), sharex=True, layout="constrained")
 ax[0].plot(h["t"], h["P_c"], label="COPV live")
-ax[0].plot(h["t"], h["P_c_eq"], "--", label=f"COPV eq @ {T_amb}K")
-ax[0].plot(h["t"], h["P_b"], label="Active bottle live")
-ax[0].plot(h["t"], h["P_b_eq"], "--", label=f"Active bottle eq P @ {T_amb}K")
+ax[0].plot(h["t"], h["P_c_eq"], label=f"COPV eq @ {T_amb}K")
+#ax[0].plot(h["t"], h["P_b"], label="Active bottle live")
+#ax[0].plot(h["t"], h["P_b_eq"], "--", label=f"Active bottle eq P @ {T_amb}K")
 ax[0].axhline(P_target_eq_g / PSI, color="gray", ls=":", label=f"{P_target_eq_g/PSI:.0f} psig target")
-ax[0].axvline(res["t_fill"] / 60.0, color="black", ls="-.", lw=0.9, label="End of fill")
+ax[0].axvline(res["t_fill"] / 60.0, color="black", lw=0.9, label="End of fill")
+ax[0].axhline(4350, color="red", ls=":", label="4350 psi COPV limit")
 ax[0].set_ylabel("Pressure (psig)"); ax[0].grid(True); ax[0].legend(fontsize=8, ncol=2, framealpha=0.8)
 
 ax[1].plot(h["t"], h["T_c"], label="COPV gas")
-ax[1].plot(h["t"], h["T_wc"], "--", label="COPV wall")
+ax[1].plot(h["t"], h["T_wc"], label="COPV wall")
 ax[1].plot(h["t"], h["T_b"], label="Active bottle gas")
-ax[1].plot(h["t"], h["T_wb"], "--", label="Active bottle wall")
-ax[1].axhline(350, color="red", ls=":", label="350K COPV limit")
+ax[1].plot(h["t"], h["T_wb"], label="Active bottle wall")
+ax[1].axhline(340, color="red", ls=":", label="340K COPV limit")
+ax[1].axhline(258, color="red", ls=":", label="258K FKM limit")
 ax[1].set_xlabel("Time (min)"); ax[1].set_ylabel("Temperature (K)")
-ax[1].axvline(res["t_fill"] / 60.0, color="black", ls="-.", lw=0.9, label="End of fill")
+ax[1].axvline(res["t_fill"] / 60.0, color="black", lw=0.9, label="End of fill")
 ax[1].grid(True); ax[1].legend(fontsize=8, ncol=2, framealpha=0.8)
 
-fig.suptitle(f"GN2 fill @{T_amb}K stepped (+500 psi/min) | t_fill={res['t_fill']/60:.1f} min, "
+fig.suptitle(f"GN2 fill @{T_amb}K stepped (+500 psi/{t_step_s}s) | t_fill={res['t_fill']/60:.1f} min, "
              f"Tc_max={res['T_c_max']:.1f} K, Pc_max={res['P_c_max']:.0f} psig")
+out_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), "transient_outputs")
+os.makedirs(out_dir, exist_ok=True)
+fig.savefig(os.path.join(out_dir, f"{T_amb}K_fill.png"), dpi=200)
 plt.show()
 

@@ -12,6 +12,7 @@ plt.close("all")
 
 # constants / variables
 PSI = 6894.757
+P_amb = 101325
 Vdot_LOx = 0.001111306 # m^3/s, nominal
 mdot_LOx = 1.268       # kg/s
 CF = 1.5               # adjust: collapse factor
@@ -21,10 +22,10 @@ mdot_IPA = 0.932       # kg/s
 m_IPA = 9.82           # kg, max
 P_t = (500 + 14.7) * PSI     # Pa, post-reg P
 P_tmin = (1000 + 14.7) * PSI # Pa, min P into reg
-T_amb = 290            # K adjust: ambient temperature
+T_amb = 300            # K adjust: ambient temperature
 V_uLOx = 0.00340       # m^3 nominal
 V_uIPA = 0.00307       # m^3 min
-T_b0 = 290             # K adjust: initial bottle temperature
+T_b0 = 300             # K adjust: initial bottle temperature
 dt = 0.05              # s
 depl_time = max(m_LOx / mdot_LOx, m_IPA / mdot_IPA) # s
 V_max = 29             # L cap on candidate volume
@@ -135,8 +136,8 @@ def solve_recovery(LA, mdot, P_o, v_o, h_0, P_up):
         P_d0 = P_d
     return P_d
 
-def reg_mdot_max(P_in, T_b, P_set_psig=P_set / PSI):
-    P_in_psig = P_in / PSI - 14.696
+def reg_mdot_max(P_in, T_b, P_set_psig=(P_set-P_amb) / PSI):
+    P_in_psig = (P_in - P_amb) / PSI
     mdot_out = 0.795 * P_set_psig
     q = np.interp(P_in_psig, [1000, 1308], [332, mdot_out])
     return q * 0.548e-3 * np.sqrt(294.26 / T_b)
@@ -249,7 +250,7 @@ def use_bottle(P_b0, V_b, quiet=False, dt_step = dt):
         mdots_LOx.append(mdot_LOx)
         mdots_IPA.append(mdot_IPA)
         mdots_total.append(mdot_total)
-        Ps.append(P_b / PSI)
+        Ps.append((P_b - P_amb) / PSI)
         P_inregs.append(P_inreg / PSI)
         Ts.append(T_b)
         Tins.append(T_in)
@@ -335,7 +336,7 @@ for P_str, V_L, partnum, OD, man, weight in zip(P_candidates, V_candidates, part
     if float(V_L) > V_max:
         continue
     V_b = float(V_L) / 1000.0
-    P_rated = float(P_str.replace(",", "")) * PSI
+    P_rated = float(P_str.replace(",", "")) * PSI + P_amb
     print("---------------------------------------------------------------------------------------")
     print(f"{man} {partnum} upstream\n")
     try:
@@ -349,7 +350,7 @@ for P_str, V_L, partnum, OD, man, weight in zip(P_candidates, V_candidates, part
         flow_ok = (out["time"] >= depl_time) and (out["choke_ratio"] > 1) and (out["reg_ratio"] > 1) and (out["P_margin"] > -P_tol)
         results.append(dict(
             part_num=f"{man} {partnum}", OD=float(OD), weight=weight, status=status,
-            min_fill=P_min / PSI, P_fill=P_fill / PSI, V_L=1000 * V_b,
+            min_fill=(P_min - P_amb) / PSI, P_fill=(P_fill-P_amb) / PSI, V_L=1000 * V_b,
             color_bf="lightgreen" if (flow_ok and out["T_bf"] >= T_rating + T_tol) else "salmon",
             color_f="lightgreen" if (flow_ok and out["T_f"] >= T_rating + T_tol) else "salmon",
             mdot_fail=fail_mdot(out["P_b0"], out["T_b0"]),
@@ -380,7 +381,7 @@ else:
     os.makedirs(output_dir, exist_ok=True)
 
     # summary CSV
-    csvname = os.path.join(output_dir, f"{T_amb}K_{D_orifice}in.csv")
+    csvname = os.path.join(output_dir, f"{T_amb}K_{T_b0}K_{D_orifice}in.csv")
     with open(csvname, "w", newline="") as f:
         writer = csv.writer(f)
         writer.writerow(["Part_num", "OD_in", "min_fill_psi", "P_b0_psi", "P_b1_psi", "V_b_L",
@@ -390,7 +391,7 @@ else:
                          "Ps_psi", "choke_time_s", "regchoke_time_s", "mdot_fail_kg_s"])
         for r in results:
             o = r["out"]
-            writer.writerow([r["part_num"], r["OD"], r["min_fill"], r["P_fill"], o["P_b1"] / PSI, r["V_L"],
+            writer.writerow([r["part_num"], r["OD"], r["min_fill"], r["P_fill"], (o["P_b1"] - P_amb) / PSI, r["V_L"],
                              o["T_b1"], o["T_bf"], o["T_f"], o["fill_mass"], o["m_pres"],
                              o["mdots_LOx_max"], o["mdots_IPA_max"], o["mdots_total_max"],
                              o["mdots_total"], r["color_f"] == "lightgreen", o["time"], r["weight"],
@@ -400,7 +401,7 @@ else:
     k_up = find_part(results)
     if k_up is not None:
         o = results[k_up]["out"]
-        csvname2 = os.path.join(output_dir, f"{T_amb}K_{D_orifice}in_{safe_name(results[k_up]['part_num'])}_transient.csv")
+        csvname2 = os.path.join(output_dir, f"{T_amb}K_{T_b0}K_{D_orifice}in_{safe_name(results[k_up]['part_num'])}_transient.csv")
         with open(csvname2, "w", newline="") as f:
             writer = csv.writer(f)
             writer.writerow(["time_s", "P_b_psi", "T_b_K", "T_in_K", "rho_in_kg_m3",
@@ -415,15 +416,15 @@ else:
     xs = [r["P_fill"] for r in results]
     ys = [r["V_L"] for r in results]
     print("Building contour grid...")
-    P_grid = np.linspace(min(xs) * 0.95, max(xs) * 1.05, 14)
-    V_grid = np.linspace(min(ys) * 0.90, V_max, 14)
+    P_grid = np.linspace(min(xs) * 0.95, max(xs) * 1.05, 30)
+    V_grid = np.linspace(min(ys) * 0.90, V_max, 30)
     T_bf_grid = np.full((len(V_grid), len(P_grid)), np.nan)
     T_f_grid = np.full((len(V_grid), len(P_grid)), np.nan)
     margin_grid = np.full((len(V_grid), len(P_grid)), -1.0)
 
     for i, P_psi in enumerate(P_grid):
         for j, V_L in enumerate(V_grid):
-            out = use_bottle(P_psi * PSI, V_L / 1000.0, quiet=True, dt_step=0.5)
+            out = use_bottle(P_psi * PSI + P_amb, V_L / 1000.0, quiet=True, dt_step=0.5)
             if out is None:
                 continue
             T_bf_grid[j, i] = out["T_bf"]
@@ -433,7 +434,7 @@ else:
 
     # side-by-side consistent maps: Burn-end (T_bf) vs. Expulsion-end (T_f)
     fig, axes = plt.subplots(1, 2, figsize=(13, 5.5), sharey=True, layout="constrained")
-    fig.suptitle(f"GN2 COPV blowdown sizing ({T_amb} K T_amb, {D_orifice} in upstream orifice)",
+    fig.suptitle(f"GN2 COPV blowdown sizing ({T_amb}K T_amb {T_b0}K T_b0, {D_orifice} in upstream orifice)",
                  fontsize=13, fontweight="bold")
 
     for ax, T_map, cbar_lbl, color_key, title in [
@@ -469,4 +470,5 @@ else:
             sel.annotation.get_bbox_patch().set(fc="lightgreen", alpha=1)
 
     axes[0].set_ylabel("Bottle volume (L)")
+    fig.savefig(os.path.join(output_dir, f"{T_amb}K_{T_b0}K_{D_orifice}in.png"), dpi=200)
     plt.show()
