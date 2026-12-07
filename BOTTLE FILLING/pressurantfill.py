@@ -10,13 +10,14 @@ import os
 #constants
 PSI = 6894.757
 SCFM = 5.475e-4 #kg/s to SCFM @294.3K and 14.7 psia
-T_amb, P_amb = 270, 101325 #adjust: T_amb
+T_amb, P_amb = 300, 101325 #adjust: T_amb
 T_ref = 294.15
 P_ref = 101325
 rho_ref = propssi("D", "P", P_ref, "T", T_ref, "nitrogen")
 dt = 0.25
 P_target_eq_g = 3550 * PSI #target COPV pressure at ambient temp equilibrium (psig)
 dP_eq_swap = 25 * PSI #swap tolerance btwn bottle and COPV
+t_swap_s = 120.0 #adjust: pause time between bottle 1 and 2
 t_total_min = 15.0 # total sim time (fill + post-fill cooling/warming hold), min
 
 ####################################################################################################
@@ -37,12 +38,12 @@ def P_amb_eq(m, V, T=T_amb):
 ####################################################################################################
 #KHP REG STUFF. come back here (metering valve, low temperature seal)
 
-Cv = 0.06
+Cv = 0.25
 CdA_max = 1.7e-5*Cv
-SPE = 0.026 #supply pressure effect
+SPE = 0.146 #supply pressure effect
 P_set = 500*PSI + P_amb #initial reg setpoint, come back here
 P_tmin = 1000*PSI #placeholder
-droop_slope = 8.8*PSI/SCFM #come back here
+droop_slope = 7.6*PSI/SCFM #come back here
 dP_in_min = 400*PSI #placeholder, needed margin from eff reg setpoint to flow
 
 def P_set_eff(P_set, P_in, P_in_ref): #P_in_ref = last bottle pressure when reg setpoint set
@@ -88,7 +89,7 @@ def regmdot(P_in, T_in, P_out, P_set, P_in_ref, mdot_cap=np.inf):
 #HEAT TRANSFER
 
 HTC = {"copv_fill": 100, "copv_hold": 100, "copv_amb": 15, #copv_amb is the real bottle neck (low COPV biot's #)
-       "bottle_flow": 15, "bottle_hold": 100, "bottle_amb": 5} #come back here (conservative cases)
+       "bottle_flow": 100, "bottle_hold": 100, "bottle_amb": 5} #come back here (conservative cases)
 C_316SS = 477.0 #J/kgK
 m_COPV = 12
 SA_outCOPV = 3.1415*2*0.104*0.852 #come back here: cylinder to ellipsoidal heads
@@ -153,7 +154,7 @@ def make_copv(h_in=HTC["copv_fill"]):
 #target an mdot to throttle to and change setpoint at steps to hit that mdot
 def run_fill_stepped(bottle_makers, P_set0_g=300 * PSI, dP_step_g=500 * PSI, t_step=60.0,
                      P_target_eq_g=P_target_eq_g, P_set_max_g=4350 * PSI,
-                     dP_switch=dP_eq_swap, t_swap=0.0, t_total=t_total_min * 60.0, t_max=1800.0):
+                     dP_switch=dP_eq_swap, t_swap=t_swap_s, t_total=t_total_min * 60.0, t_max=1800.0):
     bottles = [fn() for fn in bottle_makers]
     copv = make_copv()
     P_target_abs = P_target_eq_g + P_amb
@@ -250,21 +251,21 @@ def save_transient_csv(res, filename):
 bottles_cfg = [make_sizeHT, make_size500]
 for dP_psi, t_s in [(300, 30), (400, 45), (500, 45), (500, 60), (1000, 120)]:
     r = run_fill_stepped(bottles_cfg, P_set0_g=300 * PSI, dP_step_g=dP_psi * PSI,
-                         t_step=t_s, t_swap=0.0, t_total=0.0)
+                         t_step=t_s, t_swap=t_swap_s, t_total=0.0)
     print(f"+{dP_psi:4d} psi/{t_s:3d}s | ok={r['reached']} | "
           f"t_fill={r['t_fill']/60:4.1f} min | Tc_max={r['T_c_max']:5.1f} K | "
           f"Pc_max={r['P_c_max']:4.0f} psig | Tb_min={r['T_b_min']:5.1f} K")
 
 #transient plot for scheduled steps
 res = run_fill_stepped(bottles_cfg, P_set0_g=300 * PSI, dP_step_g=500 * PSI,
-                       t_step=60.0, t_swap=0.0, t_total=t_total_min * 60.0)
+                       t_step=60.0, t_swap=t_swap_s, t_total=t_total_min * 60.0)
 save_transient_csv(res, f"{T_amb}K_HTto500_500psi_60s_{t_total_min:.0f}min.csv")
 h = res["hist"]
 fig, ax = plt.subplots(2, 1, figsize=(9, 7), sharex=True, layout="constrained")
 ax[0].plot(h["t"], h["P_c"], label="COPV live")
-ax[0].plot(h["t"], h["P_c_eq"], "--", label="COPV eq @ 300K")
+ax[0].plot(h["t"], h["P_c_eq"], "--", label=f"COPV eq @ {T_amb}K")
 ax[0].plot(h["t"], h["P_b"], label="Active bottle live")
-ax[0].plot(h["t"], h["P_b_eq"], "--", label="Active bottle eq P @ 300K")
+ax[0].plot(h["t"], h["P_b_eq"], "--", label=f"Active bottle eq P @ {T_amb}K")
 ax[0].axhline(P_target_eq_g / PSI, color="gray", ls=":", label=f"{P_target_eq_g/PSI:.0f} psig target")
 ax[0].axvline(res["t_fill"] / 60.0, color="black", ls="-.", lw=0.9, label="End of fill")
 ax[0].set_ylabel("Pressure (psig)"); ax[0].grid(True); ax[0].legend(fontsize=8, ncol=2, framealpha=0.8)

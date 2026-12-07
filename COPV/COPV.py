@@ -21,10 +21,10 @@ mdot_IPA = 0.932       # kg/s
 m_IPA = 9.82           # kg, max
 P_t = (500 + 14.7) * PSI     # Pa, post-reg P
 P_tmin = (1000 + 14.7) * PSI # Pa, min P into reg
-T_amb = 280            # K adjust: ambient temperature
+T_amb = 290            # K adjust: ambient temperature
 V_uLOx = 0.00340       # m^3 nominal
 V_uIPA = 0.00307       # m^3 min
-T_b0 = 280             # K adjust: initial bottle temperature
+T_b0 = 290             # K adjust: initial bottle temperature
 dt = 0.05              # s
 depl_time = max(m_LOx / mdot_LOx, m_IPA / mdot_IPA) # s
 V_max = 29             # L cap on candidate volume
@@ -141,6 +141,23 @@ def reg_mdot_max(P_in, T_b, P_set_psig=P_set / PSI):
     q = np.interp(P_in_psig, [1000, 1308], [332, mdot_out])
     return q * 0.548e-3 * np.sqrt(294.26 / T_b)
 
+def solve_P_end_eff(S, P_b0):
+    def f(P_b):
+        h_b = N2_PS(P_b, S).hmass()
+        rho_in = N2_HP(h_b, P_t).rhomass()
+        mdot = (Vdot_LOx * CF + Vdot_IPA) * rho_in
+        try:
+            sonicP = solve_sonic(S, P_b, h_b)
+            if choke(A_orifice_eff, S, h_b, P_b, sonicP) <= mdot:
+                return -1e6 # orifice chokes before P_tmin
+            P_th, v_th = solve_throatP(A_orifice_eff, h_b, mdot, S, sonicP, P_b)
+            return solve_recovery(LA, mdot, P_th, v_th, h_b, P_b) - P_tmin
+        except (ValueError, ThroatCondenses):
+            return -1e6
+    if f(P_b0) <= 0:
+        return P_b0
+    return optimize.brentq(f, P_tmin, P_b0, xtol=100.0)
+
 def use_bottle(P_b0, V_b, quiet=False, dt_step = dt):
     time = 0.0
     m_pres = 0.08
@@ -254,7 +271,8 @@ def use_bottle(P_b0, V_b, quiet=False, dt_step = dt):
     if not mdots_total:
         return None
 
-    rho_end_eff = propssi("D", "P", P_tmin + (Ps[-1] - P_inregs[-1]) * PSI, "S", S, "nitrogen")
+    P_end_eff = solve_P_end_eff(S, P_b0) #adiabatic assumption for the full-flow expulsion
+    rho_end_eff = propssi("D", "P", P_end_eff, "S", S, "nitrogen")
     T_bf = propssi("T", "S", S, "D", max(rho_b, rho_end_eff), "nitrogen") # end of burn
     T_f = propssi("T", "S", S, "D", rho_end_eff, "nitrogen")              # end of expulsion
     m_excess = (rho_b - rho_end_eff) * V_b
