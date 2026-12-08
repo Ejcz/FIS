@@ -13,11 +13,12 @@ SCFM = 5.475e-4 #kg/s to SCFM @294.3K and 14.7 psia
 T_amb, P_amb = 300, 101325 #adjust: T_amb
 P_ref = 101325
 dt = 0.25
+P_step = 400
 P_target_eq_g = 3550 * PSI #adjust: based on T_amb. target COPV pressure at ambient temp equilibrium (psig)
-P_set_max = 4100 #adjust: max set pressure
+P_set_max = 3550 #adjust: max set pressure
 dP_eq_swap = 25 * PSI #swap tolerance btwn bottle and COPV
 t_swap_s = 120.0 #adjust: pause time between bottle 1 and 2
-t_step_s = 45.0 #adjust: time between setpoint increase
+t_step_s = 60.0 #adjust: time between setpoint increase
 t_total_min = 15.0 # total sim time (fill + post-fill cooling/warming hold), min
 
 ####################################################################################################
@@ -151,9 +152,11 @@ def make_copv(h_in=HTC["copv_fill"]):
     return make_vessel(0.020, m_COPV, SA_inCOPV, SA_outCOPV, h_in, HTC["copv_amb"], 0.020 * N2.rhomass())
 
 #target an mdot to throttle to and change setpoint at steps to hit that mdot
-def run_fill_stepped(bottle_makers, P_set0_g=300 * PSI, dP_step_g=500 * PSI, t_step=t_step_s,
+def run_fill_stepped(bottle_makers, P_set0_g=300 * PSI, dP_step_g=P_step * PSI, t_step=t_step_s,
                      P_target_eq_g=P_target_eq_g, P_set_max_g=P_set_max * PSI, #adjust: max setpoint
-                     dP_switch=dP_eq_swap, t_swap=t_swap_s, t_total=t_total_min * 60.0, t_max=1800.0):
+                     dP_switch=dP_eq_swap, t_swap=t_swap_s, t_total=t_total_min * 60.0, t_max=None):
+    if t_max is None:
+        t_max = t_total
     bottles = [fn() for fn in bottle_makers]
     copv = make_copv()
     P_target_abs = P_target_eq_g + P_amb
@@ -250,15 +253,15 @@ def save_transient_csv(res, filename):
 bottles_cfg = [make_sizeHT, make_size500]
 for dP_psi, t_s in [(300, 30), (400, 45), (500, 45), (500, 60), (1000, 120)]:
     r = run_fill_stepped(bottles_cfg, P_set0_g=300 * PSI, dP_step_g=dP_psi * PSI,
-                         t_step=t_s, t_swap=t_swap_s, t_total=0.0)
+                         t_step=t_s, t_swap=t_swap_s, t_total=0.0, t_max=15.0*60.0)
     print(f"+{dP_psi:4d} psi/{t_s:3d}s | ok={r['reached']} | "
           f"t_fill={r['t_fill']/60:4.1f} min | Tc_max={r['T_c_max']:5.1f} K | "
           f"Pc_max={r['P_c_max']:4.0f} psig | Tb_min={r['T_b_min']:5.1f} K")
 
 #transient plot for scheduled steps
-res = run_fill_stepped(bottles_cfg, P_set0_g=300 * PSI, dP_step_g=500 * PSI,
+res = run_fill_stepped(bottles_cfg, P_set0_g=300 * PSI, dP_step_g=P_step * PSI,
                        t_step=t_step_s, t_swap=t_swap_s, t_total=t_total_min * 60.0)
-save_transient_csv(res, f"{T_amb}K_HTto500_500psi_{t_step_s}s_{t_total_min:.0f}min.csv")
+save_transient_csv(res, f"{T_amb}K_HTto500_{P_step}psi_{t_step_s}s_{t_total_min:.0f}min.csv")
 h = res["hist"]
 fig, ax = plt.subplots(2, 1, figsize=(9, 7), sharex=True, layout="constrained")
 ax[0].plot(h["t"], h["P_c"], label="COPV live")
@@ -274,13 +277,14 @@ ax[1].plot(h["t"], h["T_c"], label="COPV gas")
 ax[1].plot(h["t"], h["T_wc"], label="COPV wall")
 ax[1].plot(h["t"], h["T_b"], label="Active bottle gas")
 ax[1].plot(h["t"], h["T_wb"], label="Active bottle wall")
-ax[1].axhline(340, color="red", ls=":", label="340K COPV limit")
+ax[1].axhline(338.15, color="red", ls=":", label="338.15K COPV limit")
+ax[1].axhline(233.15, color="red", ls=":", label="233.15K COPV limit")
 ax[1].axhline(258, color="red", ls=":", label="258K FKM limit")
 ax[1].set_xlabel("Time (min)"); ax[1].set_ylabel("Temperature (K)")
 ax[1].axvline(res["t_fill"] / 60.0, color="black", lw=0.9, label="End of fill")
 ax[1].grid(True); ax[1].legend(fontsize=8, ncol=2, framealpha=0.8)
 
-fig.suptitle(f"GN2 fill @{T_amb}K stepped (+500 psi/{t_step_s}s) | t_fill={res['t_fill']/60:.1f} min, "
+fig.suptitle(f"GN2 fill @{T_amb}K stepped (+{P_step} psi/{t_step_s}s) | t_fill={res['t_fill']/60:.1f} min, "
              f"Tc_max={res['T_c_max']:.1f} K, Pc_max={res['P_c_max']:.0f} psig")
 out_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), "transient_outputs")
 os.makedirs(out_dir, exist_ok=True)

@@ -29,7 +29,7 @@ T_b0 = 300             # K adjust: initial bottle temperature
 dt = 0.05              # s
 depl_time = max(m_LOx / mdot_LOx, m_IPA / mdot_IPA) # s
 V_max = 29             # L cap on candidate volume
-T_rating = 215.15      # K
+T_rating = 233.15      # K
 T_tol = 0              # K, come back here
 P_set = (500 + 14.7) * PSI # adjust: regulator setpoint
 
@@ -39,7 +39,7 @@ C_df = 0.8   # conservative for PRV failure
 C_dnom = 0.62 # nominal flow, fill pressure calcs
 A_orifice_eff = A_orifice * C_dnom
 A_orifice_fail = A_orifice * C_df
-LID = 0.26 * 0.0254 # tubing ID in m
+LID = 0.26 * 0.0254 # downstream-reg tubing ID in m
 LA = (LID / 2) ** 2 * np.pi # tubing area
 P_xtol = 1.0        # Pa
 P_tol = 0.1 * PSI   # Pa, 0.1 psi tolerance on expulsion end pressure
@@ -164,7 +164,8 @@ def use_bottle(P_b0, V_b, quiet=False, dt_step = dt):
     m_pres = 0.08
     mdots_LOx, mdots_IPA, mdots_total = [], [], []
     mdots_choke, mdots_reg, mdots_fail = [], [], []
-    Ps, P_inregs, Ts, Tins, times, rho_ins = [], [], [], [], [], []
+    Ps, P_inregs, Ts, Tins, times, rho_ins, rho_bs = [], [], [], [], [], [], []
+    P_line_noms, v_line_noms, P_line_fails, v_line_fails = [], [], [], []
 
     S = propssi("S", "T", T_b0, "P", P_b0, "nitrogen")
     rho_b0 = propssi("D", "P", P_b0, "T", T_b0, "nitrogen")
@@ -222,6 +223,9 @@ def use_bottle(P_b0, V_b, quiet=False, dt_step = dt):
                     print(f"Orifice choked at {time:.3f}s and orifice ratio {choke_ratio}")
                 break
             P_throat, v_throat = solve_throatP(A_orifice_eff, h_b, mdot_total, S, sonicP, P_b)
+            if not quiet:
+                P_line_nom, v_line_nom = solve_throatP(LA, h_b, mdot_total, S, sonicP, P_b) # right downstream COPV
+                P_line_fail, v_line_fail = solve_throatP(LA, h_b, mdot_orifice_fail, S, sonicP, P_b)
             P_inreg = solve_recovery(LA, mdot_total, P_throat, v_throat, h_b, P_b)
             mdot_reg_max = reg_mdot_max(P_inreg, T_b)
             reg_ratio = mdot_reg_max / mdot_total
@@ -259,6 +263,12 @@ def use_bottle(P_b0, V_b, quiet=False, dt_step = dt):
         mdots_reg.append(mdot_reg_max)
         mdots_fail.append(mdot_orifice_fail)
         rho_ins.append(rho_in)
+        rho_bs.append(rho_b)
+        if not quiet:
+            P_line_noms.append((P_line_nom - P_amb) / PSI)
+            v_line_noms.append(v_line_nom)
+            P_line_fails.append((P_line_fail - P_amb) / PSI)
+            v_line_fails.append(v_line_fail)
 
         step = min(dt_step, depl_time - time)
         m_used += mdot_total * step
@@ -291,6 +301,10 @@ def use_bottle(P_b0, V_b, quiet=False, dt_step = dt):
         "mdots_choke": mdots_choke, "mdots_total": mdots_total,
         "mdots_LOx": mdots_LOx, "mdots_IPA": mdots_IPA,
         "mdots_reg": mdots_reg, "mdots_fail": mdots_fail, "time": time,
+        "P_inregs": P_inregs, "Ps": Ps, "Ts": Ts, "Tins": Tins, "times": times,
+        "rho_ins": rho_ins, "rho_bs": rho_bs,
+        "P_line_noms": P_line_noms, "v_line_noms": v_line_noms,
+        "P_line_fails": P_line_fails, "v_line_fails": v_line_fails,
     }
 
 def margin(P, V_b, key="P_margin"):
@@ -404,10 +418,12 @@ else:
         csvname2 = os.path.join(output_dir, f"{T_amb}K_{T_b0}K_{D_orifice}in_{safe_name(results[k_up]['part_num'])}_transient.csv")
         with open(csvname2, "w", newline="") as f:
             writer = csv.writer(f)
-            writer.writerow(["time_s", "P_b_psi", "T_b_K", "T_in_K", "rho_in_kg_m3",
+            writer.writerow(["time_s", "P_b_psi", "T_b_K", "T_in_K", "rho_in_kg_m3", "rho_b_kg_m3",
+                             "P_line_nom_psi", "v_line_nom_m_s", "P_line_fail_psi", "v_line_fail_m_s",
                              "mdot_total_kg_s", "mdot_orifice_kg_s", "mdot_orifice_fail_kg_s",
                              "mdot_max_reg_kg_s", "mdot_LOx_kg_s", "mdot_IPA_kg_s"])
-            for row in zip(o["times"], o["Ps"], o["Ts"], o["Tins"], o["rho_ins"],
+            for row in zip(o["times"], o["Ps"], o["Ts"], o["Tins"], o["rho_ins"], o["rho_bs"],
+                           o["P_line_noms"], o["v_line_noms"], o["P_line_fails"], o["v_line_fails"],
                            o["mdots_total"], o["mdots_choke"], o["mdots_fail"],
                            o["mdots_reg"], o["mdots_LOx"], o["mdots_IPA"]):
                 writer.writerow(row)
