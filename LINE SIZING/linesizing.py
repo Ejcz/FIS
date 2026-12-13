@@ -6,7 +6,7 @@ import ast
 import os
 
 
-P_set = 550*6894.757 #reg setpoint
+P_set = 650*6894.757 #reg setpoint
 P_f = 1.1*P_set #overpressure, less conservative than P_set tho
 dt = 0.05 #s
 
@@ -112,9 +112,11 @@ for i in range(len(COPVs)):
     down_SF_bs.append(down_P_b/P_f)
 
 T_amb = filename[0:3]
+T_b0 = filename[5:8]
+margin = filename[18:]
 output_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), "outputs")
 os.makedirs(output_dir, exist_ok=True)
-csvname = os.path.join(output_dir, f"{T_amb}K_{OD_up}in_{t_up}in_{OD_down}in_{t_down}in.csv")
+csvname = os.path.join(output_dir, f"{T_amb}K_{T_b0}K_{margin}_{OD_up}in_{t_up}in_{OD_down}in_{t_down}in.csv")
 with open(csvname, "w", newline="") as f:
     writer = csv.writer(f)
     writer.writerow(["Part_num", "up_mach", "down_mach", "up_SF_y", "up_SF_b", "down_SF_y", "down_SF_b"])

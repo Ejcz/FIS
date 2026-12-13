@@ -1,0 +1,1398 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Aqua Environment Model 873 — Dome-Loaded Regulator Simulator</title>
+  <script src="https://www.gstatic.com/antigravity/web/dev/tailwindcss.min.js"></script>
+  <style>
+    * { box-sizing: border-box; }
+    .state-btn {
+      transition: background-color 140ms ease, border-color 140ms ease, transform 100ms ease;
+    }
+    .state-btn:active { transform: scale(0.985); }
+    .state-btn[data-active="true"] {
+      background: var(--primary);
+      color: var(--primary-foreground);
+      border-color: var(--primary);
+    }
+    .part-hotspot { cursor: pointer; transition: opacity 150ms ease; }
+    .part-hotspot:hover .hotspot-ring { stroke: var(--primary); stroke-width: 2.2; opacity: 1; }
+    .part-hotspot[data-selected="true"] .hotspot-ring { stroke: var(--primary); stroke-width: 2.6; opacity: 1; }
+    .callout-label { cursor: pointer; user-select: none; }
+    .callout-label:hover text { fill: var(--primary); font-weight: 700; }
+    .callout-label[data-selected="true"] text { fill: var(--primary); font-weight: 700; }
+    .mach-pulse {
+      animation: machPulse 0.7s ease-in-out infinite alternate;
+    }
+    @keyframes machPulse {
+      from { opacity: 0.45; }
+      to { opacity: 1; }
+    }
+    input[type="range"] {
+      accent-color: var(--primary);
+    }
+  </style>
+</head>
+<body class="bg-[var(--background)] text-[var(--foreground)] antialiased m-0 p-0">
+  <div class="max-w-6xl mx-auto px-3 sm:px-5 py-4 space-y-4">
+
+    <!-- Header -->
+    <div class="flex flex-wrap items-start justify-between gap-3 pb-3 border-b border-[var(--border)]">
+      <div class="space-y-1 min-w-0">
+        <div class="flex flex-wrap items-center gap-2">
+          <h1 class="text-base sm:text-lg font-semibold tracking-tight text-[var(--foreground)]">
+            Aqua Environment Model 873 — Dome-Loaded Regulator Simulator
+          </h1>
+          <span class="text-xs px-2 py-0.5 rounded-full bg-[var(--card)] border border-[var(--border)] text-[var(--muted-foreground)]">
+            Balanced Poppet Cartridge
+          </span>
+        </div>
+        <p class="text-xs text-[var(--muted-foreground)]">
+          Click a mission state below, press <strong>Simulate Burn → Blowdown</strong>, or drag the sliders to inspect piston force balance, seat lift, and choking across the 0.141&quot; orifice, regulator seat, and pintle injector.
+        </p>
+      </div>
+      <div class="flex items-center gap-2 shrink-0">
+        <button id="playSeqBtn" type="button"
+          class="text-xs font-medium px-3 py-1.5 rounded-lg bg-[var(--primary)] text-[var(--primary-foreground)] hover:opacity-90 transition cursor-pointer flex items-center gap-1.5">
+          <span id="playIcon">▶</span>
+          <span id="playLabel">Simulate Burn → Blowdown</span>
+        </button>
+        <button id="toggleLabelsBtn" type="button"
+          class="text-xs font-medium px-2.5 py-1.5 rounded-lg bg-[var(--card)] border border-[var(--border)] text-[var(--foreground)] hover:border-[var(--primary)] transition cursor-pointer">
+          Hide Callouts
+        </button>
+      </div>
+    </div>
+
+    <!-- Preset Mission States -->
+    <div class="space-y-1.5">
+      <div class="text-xs font-medium text-[var(--muted-foreground)]">Mission States (click to jump)</div>
+      <div id="stateButtons" class="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2">
+        <!-- Populated by JS -->
+      </div>
+    </div>
+
+    <!-- Main Visual + Telemetry Grid -->
+    <div class="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
+
+      <!-- Cutaway SVG Card -->
+      <div class="lg:col-span-8 bg-[var(--card)] border border-[var(--border)] rounded-xl p-3 space-y-2.5 min-w-0">
+        <div class="flex flex-wrap items-center justify-between gap-2 text-xs">
+          <div class="flex flex-wrap items-center gap-2">
+            <span id="regimeBadge" class="font-semibold px-2.5 py-0.5 rounded-full border text-xs"></span>
+            <span id="chokeChainBadge" class="text-xs text-[var(--muted-foreground)] font-mono"></span>
+          </div>
+          <span class="text-xs text-[var(--muted-foreground)]">Click any label or component to inspect</span>
+        </div>
+
+        <div class="w-full overflow-x-auto">
+          <svg id="regSvg" viewBox="0 0 880 465" class="w-full min-w-[640px] h-auto block" role="img" aria-label="Interactive cutaway diagram of the Aqua Environment Model 873 Dome-Loaded Regulator">
+            <defs>
+              <!-- Opaque metal cross-hatch patterns matching engineering drawing -->
+              <pattern id="bodyHatch" width="8" height="8" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">
+                <rect width="8" height="8" fill="var(--card)" />
+                <line x1="0" y1="0" x2="0" y2="8" stroke="var(--muted-foreground)" stroke-opacity="0.38" stroke-width="1.4" />
+              </pattern>
+              <pattern id="pistonHatch" width="7" height="7" patternUnits="userSpaceOnUse" patternTransform="rotate(-45)">
+                <rect width="7" height="7" fill="var(--content)" />
+                <line x1="0" y1="0" x2="0" y2="7" stroke="var(--foreground)" stroke-opacity="0.34" stroke-width="1.3" />
+              </pattern>
+              <pattern id="cartridgeHatch" width="6" height="6" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">
+                <rect width="6" height="6" fill="var(--card)" />
+                <line x1="0" y1="0" x2="0" y2="6" stroke="var(--foreground)" stroke-opacity="0.26" stroke-width="1.1" />
+              </pattern>
+              <marker id="arrowAmber" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto">
+                <path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="var(--warning)" />
+              </marker>
+              <marker id="arrowBlue" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto">
+                <path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="var(--chart-1)" />
+              </marker>
+              <marker id="arrowGreen" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto">
+                <path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="var(--success)" />
+              </marker>
+              <marker id="arrowRed" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto">
+                <path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="var(--error)" />
+              </marker>
+              <marker id="arrowMuted" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="5" markerHeight="5" orient="auto">
+                <path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="var(--muted-foreground)" />
+              </marker>
+            </defs>
+
+            <!-- Panel Titles -->
+            <text x="188" y="22" text-anchor="middle" font-size="13" font-weight="600" fill="var(--foreground)">Balanced Poppet Cartridge (2.5× Zoom)</text>
+            <text x="520" y="22" text-anchor="middle" font-size="13" font-weight="600" fill="var(--foreground)">Model 873 Dome-Loaded Regulator (Cutaway)</text>
+
+            <!-- ========================================================= -->
+            <!-- LEFT: ZOOMED BALANCED POPPET CARTRIDGE (x centered @ 188) -->
+            <!-- ========================================================= -->
+            <g id="zoomCartridgeView">
+              <!-- Soft frame behind zoom -->
+              <rect x="116" y="40" width="144" height="366" rx="10" fill="var(--content)" fill-opacity="0.45" stroke="var(--card-border)" stroke-width="1" />
+
+              <!-- Internal Fluid Cavities in Zoom View -->
+              <!-- Top outlet zone above seat (P_tank) -->
+              <rect id="zoomOutFluid" x="150" y="62" width="76" height="58" rx="3" fill="var(--chart-2)" fill-opacity="0.22" />
+              <!-- High-pressure inlet annulus inside cartridge (P_inreg) -->
+              <rect id="zoomInFluid" x="148" y="124" width="80" height="196" fill="var(--chart-1)" fill-opacity="0.26" />
+              <!-- Lower balancing chamber (equalized pressure) -->
+              <rect id="zoomBalFluid" x="156" y="330" width="64" height="44" fill="var(--chart-2)" fill-opacity="0.18" />
+
+              <!-- Cartridge Outer Housing / Sleeve (stationary) -->
+              <!-- Left flange + wall -->
+              <path d="M 128 96 L 166 96 L 166 118 L 154 128 L 154 198 L 146 198 L 146 248 L 154 248 L 154 328 L 164 328 L 164 374 L 152 374 L 142 356 L 142 120 L 128 120 Z"
+                fill="url(#cartridgeHatch)" stroke="var(--foreground)" stroke-width="1.4" />
+              <!-- Right flange + wall (mirror around x=188) -->
+              <path d="M 248 96 L 210 96 L 210 118 L 222 128 L 222 198 L 230 198 L 230 248 L 222 248 L 222 328 L 212 328 L 212 374 L 224 374 L 234 356 L 234 120 L 248 120 Z"
+                fill="url(#cartridgeHatch)" stroke="var(--foreground)" stroke-width="1.4" />
+              <!-- Bottom end cap of cartridge -->
+              <path d="M 152 374 L 224 374 L 218 390 L 158 390 Z"
+                fill="url(#cartridgeHatch)" stroke="var(--foreground)" stroke-width="1.4" />
+
+              <!-- Side Inlet Port Openings (high-pressure gas enters cartridge) -->
+              <rect id="zoomInPortL" x="136" y="204" width="18" height="38" fill="var(--chart-1)" fill-opacity="0.35" />
+              <rect id="zoomInPortR" x="222" y="204" width="18" height="38" fill="var(--chart-1)" fill-opacity="0.35" />
+              <line x1="256" y1="223" x2="232" y2="223" stroke="var(--chart-1)" stroke-width="2" marker-end="url(#arrowBlue)" />
+
+              <!-- Main Valve Seat Ring (chamfered PTFE/PCTFE seat mating flush at 45° with conical poppet) -->
+              <polygon points="166,112 178,112 178,121 165,134 160,129" fill="var(--warning)" stroke="var(--foreground)" stroke-width="1.1" />
+              <polygon points="210,112 198,112 198,121 211,134 216,129" fill="var(--warning)" stroke="var(--foreground)" stroke-width="1.1" />
+
+              <!-- Cartridge O-rings -->
+              <circle cx="136" cy="126" r="4" fill="var(--foreground)" />
+              <circle cx="240" cy="126" r="4" fill="var(--foreground)" />
+              <!-- Lower balancing O-ring seals around poppet tail -->
+              <circle cx="166" cy="328" r="4" fill="var(--foreground)" />
+              <circle cx="210" cy="328" r="4" fill="var(--foreground)" />
+
+              <!-- Choked Seat Gap Glow (fits exact diagonal gap between seat and opened cone) -->
+              <g id="zoomSeatGlow" opacity="0">
+                <polygon id="zoomGapLeft" points="178,121 165,134 165,134 178,121" fill="var(--error)" fill-opacity="0.65" class="mach-pulse" />
+                <polygon id="zoomGapRight" points="198,121 211,134 211,134 198,121" fill="var(--error)" fill-opacity="0.65" class="mach-pulse" />
+              </g>
+
+              <!-- Dynamic Return Spring (left and right coils) -->
+              <path id="zoomSpringL" d="" fill="none" stroke="var(--foreground)" stroke-width="1.8" stroke-linejoin="round" />
+              <path id="zoomSpringR" d="" fill="none" stroke="var(--foreground)" stroke-width="1.8" stroke-linejoin="round" />
+
+              <!-- MOVING POPPET ASSEMBLY (translates down by liftPx) -->
+              <g id="zoomPoppetGroup">
+                <!-- Actuator pin sticking out top -->
+                <path d="M 181 66 L 188 54 L 195 66 L 195 118 L 181 118 Z"
+                  fill="var(--card)" stroke="var(--foreground)" stroke-width="1.5" />
+                <!-- Conical Poppet Head -->
+                <polygon points="181,118 195,118 211,134 211,146 165,146 165,134"
+                  fill="var(--card)" stroke="var(--foreground)" stroke-width="1.5" />
+                <!-- Cylindrical Poppet Shaft passing through balancing seal -->
+                <rect x="170" y="146" width="36" height="198" rx="2"
+                  fill="var(--card)" stroke="var(--foreground)" stroke-width="1.5" />
+                <!-- Internal balance bore dotted centerline -->
+                <line x1="188" y1="74" x2="188" y2="340" stroke="var(--muted-foreground)" stroke-dasharray="3 3" stroke-width="1" />
+                <!-- Balanced pressure mini arrows on poppet shoulders -->
+                <line x1="173" y1="158" x2="173" y2="149" stroke="var(--chart-1)" stroke-width="1.5" marker-end="url(#arrowBlue)" />
+                <line x1="203" y1="305" x2="203" y2="314" stroke="var(--chart-1)" stroke-width="1.5" marker-end="url(#arrowBlue)" />
+              </g>
+
+              <!-- Zoom flow particles container -->
+              <g id="zoomParticles"></g>
+
+              <!-- Live Seat Gap Dimension Indicator -->
+              <g id="zoomGapBadge">
+                <rect x="124" y="394" width="128" height="22" rx="5" fill="var(--card)" stroke="var(--border)" stroke-width="1" />
+                <text id="zoomGapText" x="188" y="409" text-anchor="middle" font-size="12" font-family="ui-monospace, monospace" fill="var(--foreground)">Lift: 0% · 0.0 mm²</text>
+              </g>
+
+              <!-- Clickable Hotspots on Zoom View -->
+              <g class="part-hotspot" data-part="poppet_pin">
+                <rect class="hotspot-ring" x="174" y="48" width="28" height="46" rx="4" fill="transparent" stroke="transparent" opacity="0" />
+              </g>
+              <g class="part-hotspot" data-part="main_seat">
+                <rect class="hotspot-ring" x="158" y="108" width="60" height="32" rx="4" fill="transparent" stroke="transparent" opacity="0" />
+              </g>
+              <g class="part-hotspot" data-part="return_spring">
+                <rect class="hotspot-ring" x="150" y="150" width="76" height="158" rx="4" fill="transparent" stroke="transparent" opacity="0" />
+              </g>
+              <g class="part-hotspot" data-part="balance_seal">
+                <rect class="hotspot-ring" x="155" y="316" width="66" height="34" rx="4" fill="transparent" stroke="transparent" opacity="0" />
+              </g>
+            </g>
+
+            <!-- Dashed leader from Main Cartridge Bore to Zoomed Cartridge (matches original drawing!) -->
+            <line x1="248" y1="168" x2="478" y2="312" stroke="var(--muted-foreground)" stroke-width="1.3" stroke-dasharray="5 4" />
+            <circle cx="478" cy="312" r="3" fill="var(--muted-foreground)" />
+
+            <!-- ========================================================= -->
+            <!-- RIGHT: MAIN MODEL 873 DOME LOADER CUTAWAY (x center @ 520)-->
+            <!-- ========================================================= -->
+            <g id="mainBodyView">
+
+              <!-- Fluid Regions inside Main Body -->
+              <!-- 1. Dome Port + Dome Chamber (top, P_dome) -->
+              <path id="mainDomeFluid"
+                d="M 432 58 L 468 58 L 468 122 L 626 122 L 626 172 L 414 172 L 414 122 L 432 122 Z"
+                fill="var(--warning)" fill-opacity="0.22" />
+
+              <!-- 2. Outlet Sensing Chamber under Piston + Left Outlet Passage + Left Outlet Port (P_tank) -->
+              <path id="mainOutletFluid"
+                d="M 414 205 L 626 205 L 626 254 L 468 254 L 468 354 L 386 354 L 386 296 L 440 296 L 440 254 L 414 254 Z"
+                fill="var(--chart-2)" fill-opacity="0.22" />
+
+              <!-- 3. Right Inlet Port + Cartridge Lower Inlet Annulus (P_inreg) -->
+              <path id="mainInletFluid"
+                d="M 564 298 L 654 298 L 654 358 L 564 358 L 564 388 L 476 388 L 476 298 Z"
+                fill="var(--chart-1)" fill-opacity="0.26" />
+
+              <!-- Outer Machined Regulator Body Walls (faithful to drawing cross-section) -->
+              <!-- Top-left wall left of dome port -->
+              <path d="M 386 58 L 432 58 L 432 124 L 414 124 L 414 256 L 440 256 L 440 296 L 386 296 Z"
+                fill="url(#bodyHatch)" stroke="var(--foreground)" stroke-width="1.6" />
+              <!-- Top-center-right cap around center vent stem -->
+              <path d="M 468 58 L 496 58 L 496 124 L 468 124 Z"
+                fill="url(#bodyHatch)" stroke="var(--foreground)" stroke-width="1.6" />
+              <path d="M 544 58 L 654 58 L 654 298 L 598 298 L 598 256 L 626 256 L 626 124 L 544 124 Z"
+                fill="url(#bodyHatch)" stroke="var(--foreground)" stroke-width="1.6" />
+              <!-- Center-left partition between outlet passage & cartridge bore -->
+              <path d="M 462 256 L 478 256 L 478 388 L 562 388 L 562 358 L 654 358 L 654 410 L 386 410 L 386 354 L 462 354 Z"
+                fill="url(#bodyHatch)" stroke="var(--foreground)" stroke-width="1.6" />
+              <!-- Small retaining collar walls right below piston -->
+              <rect x="414" y="232" width="18" height="24" fill="url(#bodyHatch)" stroke="var(--foreground)" stroke-width="1.2" />
+              <rect x="608" y="232" width="18" height="24" fill="url(#bodyHatch)" stroke="var(--foreground)" stroke-width="1.2" />
+              <!-- Lower body O-rings -->
+              <circle cx="423" cy="244" r="3.5" fill="var(--foreground)" />
+              <circle cx="617" cy="244" r="3.5" fill="var(--foreground)" />
+
+              <!-- Center Guide / Vent Bore Housing at Top Center -->
+              <rect x="496" y="58" width="48" height="66" fill="var(--card)" fill-opacity="0.55" stroke="var(--foreground)" stroke-width="1.3" />
+              <circle cx="505" cy="96" r="3.2" fill="var(--foreground)" />
+              <circle cx="535" cy="96" r="3.2" fill="var(--foreground)" />
+              <!-- Tiny guide spring lines inside center vent sleeve -->
+              <line x1="504" y1="104" x2="504" y2="120" stroke="var(--muted-foreground)" stroke-width="1.4" stroke-dasharray="2 2" />
+              <line x1="536" y1="104" x2="536" y2="120" stroke="var(--muted-foreground)" stroke-width="1.4" stroke-dasharray="2 2" />
+
+              <!-- Embedded Balanced Poppet Cartridge inside Center Bore -->
+              <g id="mainEmbeddedCartridge">
+                <!-- Cartridge outer body outline -->
+                <path d="M 476 254 L 564 254 L 564 268 L 558 268 L 558 380 L 552 388 L 488 388 L 482 380 L 482 268 L 476 268 Z"
+                  fill="var(--card)" fill-opacity="0.88" stroke="var(--foreground)" stroke-width="1.4" />
+                <!-- Side inlet cut on right of cartridge -->
+                <rect x="554" y="310" width="10" height="36" fill="var(--chart-1)" fill-opacity="0.35" />
+                <!-- Top seat & O-rings -->
+                <circle cx="481" cy="272" r="3.2" fill="var(--foreground)" />
+                <circle cx="559" cy="272" r="3.2" fill="var(--foreground)" />
+                <polygon points="507,264 514,264 514,271 505,274" fill="var(--warning)" stroke="var(--foreground)" stroke-width="0.9" />
+                <polygon points="533,264 526,264 526,271 535,274" fill="var(--warning)" stroke="var(--foreground)" stroke-width="0.9" />
+                <!-- Main choked glow at embedded seat -->
+                <rect id="mainSeatGlow" x="506" y="266" width="28" height="10" rx="3" fill="var(--error)" fill-opacity="0.55" opacity="0" class="mach-pulse" />
+                <!-- Moving internal mini-poppet + pin sticking up into sensing chamber -->
+                <g id="mainMiniPoppet">
+                  <path d="M 516 226 L 520 218 L 524 226 L 524 268 L 516 268 Z"
+                    fill="var(--card)" stroke="var(--foreground)" stroke-width="1.3" />
+                  <polygon points="516,268 524,268 534,277 534,284 506,284 506,277"
+                    fill="var(--card)" stroke="var(--foreground)" stroke-width="1.3" />
+                  <rect x="510" y="284" width="20" height="86" fill="var(--card)" stroke="var(--foreground)" stroke-width="1.2" />
+                </g>
+              </g>
+
+              <!-- MOVING DOME SENSING PISTON (translates down with lift!) -->
+              <g id="mainPistonGroup">
+                <!-- Center vent/guide stem rod -->
+                <rect x="514" y="72" width="12" height="90" rx="2" fill="var(--card)" stroke="var(--foreground)" stroke-width="1.4" />
+                <!-- Stepped wide dome piston body (exact trapezoid underside from drawing!) -->
+                <path d="M 418 158 L 622 158 L 622 194 L 604 220 L 436 220 L 418 194 Z"
+                  fill="url(#pistonHatch)" stroke="var(--foreground)" stroke-width="1.7" />
+                <!-- Piston center contact bushing above actuator pin -->
+                <rect x="505" y="196" width="30" height="24" rx="2" fill="var(--card)" stroke="var(--foreground)" stroke-width="1.4" />
+                <!-- Piston outer O-rings -->
+                <circle cx="420" cy="176" r="4.5" fill="var(--foreground)" />
+                <circle cx="620" cy="176" r="4.5" fill="var(--foreground)" />
+                <!-- Center stem seat O-rings -->
+                <circle cx="513" cy="208" r="2.8" fill="var(--foreground)" />
+                <circle cx="527" cy="208" r="2.8" fill="var(--foreground)" />
+              </g>
+
+              <!-- Force-Balance Vectors directly on Piston -->
+              <g id="forceArrows">
+                <!-- Downward Dome Force Arrows (amber) -->
+                <line id="arrowDomeL" x1="454" y1="126" x2="454" y2="152" stroke="var(--warning)" stroke-width="2.6" marker-end="url(#arrowAmber)" />
+                <line id="arrowDomeR" x1="586" y1="126" x2="586" y2="152" stroke="var(--warning)" stroke-width="2.6" marker-end="url(#arrowAmber)" />
+                <text id="domePressureTag" x="586" y="116" text-anchor="middle" font-size="12" font-weight="600" fill="var(--warning)">500 psig</text>
+
+                <!-- Upward Outlet Sensing Force Arrows (green/teal) -->
+                <line id="arrowOutL" x1="454" y1="248" x2="454" y2="225" stroke="var(--success)" stroke-width="2.6" marker-end="url(#arrowGreen)" />
+                <line id="arrowOutR" x1="586" y1="248" x2="586" y2="225" stroke="var(--success)" stroke-width="2.6" marker-end="url(#arrowGreen)" />
+                <text id="outletChamberTag" x="488" y="247" text-anchor="middle" font-size="12" font-weight="600" fill="var(--success)">F_out</text>
+              </g>
+
+              <!-- External Port Flow Arrows -->
+              <!-- Inlet Arrow (right side) -->
+              <line x1="704" y1="328" x2="660" y2="328" stroke="var(--chart-1)" stroke-width="3" marker-end="url(#arrowBlue)" />
+              <!-- Outlet Arrow (left side) -->
+              <line x1="382" y1="325" x2="338" y2="325" stroke="var(--success)" stroke-width="3" marker-end="url(#arrowGreen)" />
+
+              <!-- Main Body Animated Flow Particles Container -->
+              <g id="mainParticles"></g>
+
+              <!-- Clickable Hotspots on Main Body -->
+              <g class="part-hotspot" data-part="dome_port">
+                <rect class="hotspot-ring" x="424" y="54" width="52" height="72" rx="4" fill="transparent" stroke="transparent" opacity="0" />
+              </g>
+              <g class="part-hotspot" data-part="center_stem">
+                <rect class="hotspot-ring" x="494" y="56" width="52" height="72" rx="4" fill="transparent" stroke="transparent" opacity="0" />
+              </g>
+              <g class="part-hotspot" data-part="dome_piston">
+                <rect class="hotspot-ring" x="412" y="152" width="216" height="72" rx="6" fill="transparent" stroke="transparent" opacity="0" />
+              </g>
+              <g class="part-hotspot" data-part="sensing_chamber">
+                <rect class="hotspot-ring" x="420" y="220" width="200" height="38" rx="4" fill="transparent" stroke="transparent" opacity="0" />
+              </g>
+              <g class="part-hotspot" data-part="inlet_port">
+                <rect class="hotspot-ring" x="598" y="294" width="60" height="68" rx="4" fill="transparent" stroke="transparent" opacity="0" />
+              </g>
+              <g class="part-hotspot" data-part="outlet_port">
+                <rect class="hotspot-ring" x="382" y="292" width="62" height="66" rx="4" fill="transparent" stroke="transparent" opacity="0" />
+              </g>
+            </g>
+
+            <!-- ========================================================= -->
+            <!-- CLEAN CALLOUT LABELS (toggleable, all >= 12px, no overlap)-->
+            <!-- ========================================================= -->
+            <g id="calloutsLayer">
+              <!-- Left Zoom Labels -->
+              <g class="callout-label" data-part="poppet_pin">
+                <line x1="108" y1="68" x2="178" y2="68" stroke="var(--muted-foreground)" stroke-width="1" />
+                <text x="104" y="72" text-anchor="end" font-size="12" fill="var(--foreground)">Actuator Pin</text>
+              </g>
+              <g class="callout-label" data-part="main_seat">
+                <line x1="108" y1="120" x2="164" y2="120" stroke="var(--muted-foreground)" stroke-width="1" />
+                <text x="104" y="124" text-anchor="end" font-size="12" fill="var(--foreground)">Main Seat</text>
+              </g>
+              <g class="callout-label" data-part="main_seat">
+                <line x1="108" y1="148" x2="166" y2="142" stroke="var(--muted-foreground)" stroke-width="1" />
+                <text x="104" y="152" text-anchor="end" font-size="12" fill="var(--foreground)">Conical Poppet</text>
+              </g>
+              <g class="callout-label" data-part="return_spring">
+                <line x1="108" y1="236" x2="156" y2="236" stroke="var(--muted-foreground)" stroke-width="1" />
+                <text x="104" y="240" text-anchor="end" font-size="12" fill="var(--foreground)">Return Spring</text>
+              </g>
+              <g class="callout-label" data-part="balance_seal">
+                <line x1="108" y1="328" x2="162" y2="328" stroke="var(--muted-foreground)" stroke-width="1" />
+                <text x="104" y="332" text-anchor="end" font-size="12" fill="var(--foreground)">Balancing Seal</text>
+              </g>
+
+              <!-- Outlet Label (left of main body) -->
+              <g class="callout-label" data-part="outlet_port">
+                <text x="332" y="314" text-anchor="end" font-size="12" font-weight="600" fill="var(--success)">OUTLET</text>
+                <text x="332" y="330" text-anchor="end" font-size="12" fill="var(--muted-foreground)">To Prop Tanks</text>
+                <text id="svgOutReadout" x="332" y="346" text-anchor="end" font-size="12" font-family="ui-monospace, monospace" fill="var(--foreground)">505 psig</text>
+              </g>
+
+              <!-- Top Dome Port Label -->
+              <g class="callout-label" data-part="dome_port">
+                <line x1="450" y1="42" x2="450" y2="58" stroke="var(--warning)" stroke-width="1.3" />
+                <text x="450" y="38" text-anchor="middle" font-size="12" font-weight="600" fill="var(--warning)">Dome Reference Port</text>
+              </g>
+
+              <!-- Right Margin Labels for Main Body -->
+              <g class="callout-label" data-part="center_stem">
+                <line x1="544" y1="86" x2="672" y2="86" stroke="var(--muted-foreground)" stroke-width="1" />
+                <text x="678" y="90" font-size="12" fill="var(--foreground)">Center Guide / Vent Stem</text>
+              </g>
+              <g class="callout-label" data-part="dome_port">
+                <line x1="612" y1="138" x2="672" y2="138" stroke="var(--muted-foreground)" stroke-width="1" />
+                <text x="678" y="142" font-size="12" fill="var(--foreground)">Dome Chamber (P_dome)</text>
+              </g>
+              <g class="callout-label" data-part="dome_piston">
+                <line x1="624" y1="184" x2="672" y2="184" stroke="var(--muted-foreground)" stroke-width="1" />
+                <text x="678" y="188" font-size="12" fill="var(--foreground)">Dome Sensing Piston</text>
+              </g>
+              <g class="callout-label" data-part="sensing_chamber">
+                <line x1="618" y1="236" x2="672" y2="236" stroke="var(--muted-foreground)" stroke-width="1" />
+                <text x="678" y="240" font-size="12" fill="var(--foreground)">Outlet Sensing Chamber</text>
+              </g>
+              <g class="callout-label" data-part="inlet_port">
+                <text x="710" y="318" font-size="12" font-weight="600" fill="var(--chart-1)">INLET</text>
+                <text x="710" y="334" font-size="12" fill="var(--muted-foreground)">From 0.141&quot; Orifice</text>
+                <text id="svgInReadout" x="710" y="350" font-size="12" font-family="ui-monospace, monospace" fill="var(--foreground)">4,212 psig</text>
+              </g>
+              <g class="callout-label" data-part="balance_seal">
+                <line x1="560" y1="382" x2="672" y2="388" stroke="var(--muted-foreground)" stroke-width="1" />
+                <text x="678" y="392" font-size="12" fill="var(--foreground)">Poppet Cartridge Bore</text>
+              </g>
+            </g>
+
+            <!-- Bottom Legend inside SVG -->
+            <g transform="translate(20, 434)">
+              <rect x="0" y="0" width="14" height="10" rx="2" fill="var(--warning)" fill-opacity="0.4" stroke="var(--warning)" />
+              <text x="20" y="9" font-size="12" fill="var(--muted-foreground)">Dome Reference (P_dome)</text>
+
+              <rect x="195" y="0" width="14" height="10" rx="2" fill="var(--chart-1)" fill-opacity="0.4" stroke="var(--chart-1)" />
+              <text x="215" y="9" font-size="12" fill="var(--muted-foreground)">High-P Inlet (P_inreg)</text>
+
+              <rect x="372" y="0" width="14" height="10" rx="2" fill="var(--chart-2)" fill-opacity="0.4" stroke="var(--success)" />
+              <text x="392" y="9" font-size="12" fill="var(--muted-foreground)">Regulated Outlet (P_tank)</text>
+
+              <rect x="572" y="0" width="14" height="10" rx="2" fill="var(--error)" fill-opacity="0.65" stroke="var(--error)" />
+              <text x="592" y="9" font-size="12" fill="var(--muted-foreground)">Sonic Throat (M = 1)</text>
+            </g>
+          </svg>
+        </div>
+
+        <!-- Component Inspector Bar -->
+        <div id="partInfoBox" class="rounded-lg bg-[var(--content)] border border-[var(--card-border)] px-3 py-2 text-xs flex flex-wrap items-start gap-2">
+          <span id="partInfoTitle" class="font-semibold text-[var(--primary)] shrink-0">Dome Sensing Piston:</span>
+          <span id="partInfoDesc" class="text-[var(--foreground)]">Separates the sealed 500 psig dome gas above from outlet tank pressure below. Any dip in P_tank creates a downward force imbalance that pushes the poppet actuator pin down to open a wider flow gap.</span>
+        </div>
+      </div>
+
+      <!-- Right Column: Interactive Controls + Live Readouts + Physics Explanation -->
+      <div class="lg:col-span-4 space-y-3 min-w-0">
+
+        <!-- Live Controls Card -->
+        <div class="bg-[var(--card)] border border-[var(--border)] rounded-xl p-3.5 space-y-3">
+          <div class="flex items-center justify-between">
+            <h2 class="text-xs font-semibold uppercase tracking-wider text-[var(--muted-foreground)]">Live Controls</h2>
+            <span id="modeIndicator" class="text-xs font-mono text-[var(--primary)]">Interactive</span>
+          </div>
+
+          <!-- Downstream Mode Toggle -->
+          <div class="space-y-1.5">
+            <div class="text-xs text-[var(--muted-foreground)]">Downstream Condition (Propellant Tanks &amp; MPVs)</div>
+            <div class="grid grid-cols-3 gap-1.5" id="modeBtns">
+              <button type="button" data-mode="closed" class="mode-btn text-xs py-1.5 px-2 rounded-lg border border-[var(--border)] bg-[var(--content)] text-[var(--foreground)] font-medium cursor-pointer">
+                MPVs Closed
+              </button>
+              <button type="button" data-mode="burn" class="mode-btn text-xs py-1.5 px-2 rounded-lg border border-[var(--border)] bg-[var(--content)] text-[var(--foreground)] font-medium cursor-pointer">
+                Nominal Burn
+              </button>
+              <button type="button" data-mode="blowdown" class="mode-btn text-xs py-1.5 px-2 rounded-lg border border-[var(--border)] bg-[var(--content)] text-[var(--foreground)] font-medium cursor-pointer">
+                MPVs Open
+              </button>
+            </div>
+          </div>
+
+          <!-- P_COPV Slider -->
+          <div class="space-y-1">
+            <div class="flex justify-between text-xs">
+              <label for="copvSlider" class="text-[var(--muted-foreground)]">COPV Pressure (P_COPV)</label>
+              <span id="copvVal" class="font-mono font-semibold tabular-nums">4,212 psig</span>
+            </div>
+            <input id="copvSlider" type="range" min="0" max="4350" step="2" value="4212" class="w-full cursor-pointer" />
+            <div class="flex justify-between text-xs text-[var(--muted-foreground)]">
+              <span>0</span>
+              <span>500</span>
+              <span>1,615</span>
+              <span>4,350 psig</span>
+            </div>
+          </div>
+
+          <!-- P_dome Slider -->
+          <div class="space-y-1">
+            <div class="flex justify-between text-xs">
+              <label for="domeSlider" class="text-[var(--muted-foreground)]">Dome Setpoint (P_dome)</label>
+              <span id="domeVal" class="font-mono font-semibold tabular-nums">500 psig</span>
+            </div>
+            <input id="domeSlider" type="range" min="200" max="800" step="10" value="500" class="w-full cursor-pointer" />
+          </div>
+        </div>
+
+        <!-- Live Telemetry Card -->
+        <div class="bg-[var(--card)] border border-[var(--border)] rounded-xl p-3.5 space-y-3">
+          <h2 class="text-xs font-semibold uppercase tracking-wider text-[var(--muted-foreground)]">Simulated State &amp; Flow Path</h2>
+
+          <div class="grid grid-cols-2 gap-2 text-xs">
+            <div class="rounded-lg bg-[var(--content)] border border-[var(--card-border)] p-2">
+              <div class="text-[var(--muted-foreground)]">P_inreg (after 0.141&quot;)</div>
+              <div id="readPinreg" class="font-mono font-semibold text-sm tabular-nums mt-0.5">—</div>
+            </div>
+            <div class="rounded-lg bg-[var(--content)] border border-[var(--card-border)] p-2">
+              <div class="text-[var(--muted-foreground)]">P_tank (Outlet)</div>
+              <div id="readPtank" class="font-mono font-semibold text-sm tabular-nums mt-0.5">—</div>
+            </div>
+            <div class="rounded-lg bg-[var(--content)] border border-[var(--card-border)] p-2">
+              <div class="text-[var(--muted-foreground)]">Mass Flow (ṁ)</div>
+              <div id="readMdot" class="font-mono font-semibold text-sm tabular-nums mt-0.5">—</div>
+            </div>
+            <div class="rounded-lg bg-[var(--content)] border border-[var(--card-border)] p-2">
+              <div class="text-[var(--muted-foreground)]">Seat Area (A_seat)</div>
+              <div id="readSeat" class="font-mono font-semibold text-sm tabular-nums mt-0.5">—</div>
+            </div>
+          </div>
+
+          <!-- Pressure Ratio & Seat Opening Bar -->
+          <div class="space-y-2 text-xs pt-1 border-t border-[var(--card-border)]">
+            <div class="space-y-1">
+              <div class="flex justify-between">
+                <span class="text-[var(--muted-foreground)]">Poppet Stroke (0–100%)</span>
+                <span id="readStroke" class="font-mono tabular-nums font-medium">0%</span>
+              </div>
+              <div class="w-full h-2 rounded-full bg-[var(--content)] overflow-hidden border border-[var(--card-border)]">
+                <div id="strokeBar" class="h-full rounded-full bg-[var(--primary)] transition-all duration-150" style="width: 0%"></div>
+              </div>
+            </div>
+
+            <div class="flex justify-between items-center">
+              <span class="text-[var(--muted-foreground)]">Reg Pressure Ratio (P_tank / P_inreg abs)</span>
+              <span id="readPratio" class="font-mono tabular-nums font-medium">—</span>
+            </div>
+          </div>
+
+          <!-- 3-Restriction Choke Status Strip -->
+          <div class="grid grid-cols-3 gap-1.5 pt-1 border-t border-[var(--card-border)] text-center text-xs">
+            <div class="rounded-lg bg-[var(--content)] border border-[var(--card-border)] p-1.5">
+              <div class="text-[var(--muted-foreground)]">0.141&quot; Orif</div>
+              <div id="chkOrif" class="font-semibold mt-0.5">—</div>
+            </div>
+            <div class="rounded-lg bg-[var(--content)] border border-[var(--card-border)] p-1.5">
+              <div class="text-[var(--muted-foreground)]">873 Seat</div>
+              <div id="chkReg" class="font-semibold mt-0.5">—</div>
+            </div>
+            <div class="rounded-lg bg-[var(--content)] border border-[var(--card-border)] p-1.5">
+              <div class="text-[var(--muted-foreground)]">Pintle Inj</div>
+              <div id="chkInj" class="font-semibold mt-0.5">—</div>
+            </div>
+          </div>
+        </div>
+
+        <!-- What's Happening Right Now Narrative Card -->
+        <div class="bg-[var(--card)] border border-[var(--border)] rounded-xl p-3.5 space-y-1.5">
+          <div class="text-xs font-semibold uppercase tracking-wider text-[var(--muted-foreground)]">What Is Happening Physically</div>
+          <p id="physicsSummary" class="text-xs leading-relaxed text-[var(--foreground)]"></p>
+        </div>
+
+      </div>
+    </div>
+  </div>
+
+  <script>
+    // =========================================================================
+    // CONSTANTS & COMPONENT KNOWLEDGE BASE
+    // =========================================================================
+    const PSI = 6894.757;
+    const P_AMB = 101325.0; // Pa (14.696 psia)
+    const GAMMA = 1.4;
+    const R_N2 = 296.8;
+    const CRIT_RATIO = Math.pow(2 / (GAMMA + 1), GAMMA / (GAMMA - 1)); // 0.52828
+
+    // Exact effective areas from COPV.py
+    const A_LINE = Math.PI * Math.pow(0.26 * 0.0254 / 2, 2); // 34.25 mm^2
+    const A_ORIF_NOM = 0.62 * Math.PI * Math.pow(0.141 * 0.0254 / 2, 2); // 6.25 mm^2
+    const A_ORIF_FAIL = 0.80 * Math.PI * Math.pow(0.141 * 0.0254 / 2, 2); // 8.06 mm^2
+    const A_REG_MAX = 1.00e-5; // 10.0 mm^2 (Aqua 873 wide-open seat)
+    const A_INJ_EFF = 5.719e-5; // 57.19 mm^2 (combined conservative pintle gas area)
+
+    const PART_INFO = {
+      dome_port: {
+        title: "Dome Reference Port & Chamber",
+        desc: "Pre-charged with GN2 to your target setpoint (500 psig). Gas pressure in this sealed chamber acts downward across the entire dome piston area to push the poppet OPEN. Unlike a steel spring, gas has low stiffness—giving less droop at high flow."
+      },
+      center_stem: {
+        title: "Center Guide / Vent Stem Assembly",
+        desc: "Guides the sensing piston concentrically in the upper cap and houses the internal relief/vent seat (on relieving variants) with backup O-ring seals."
+      },
+      dome_piston: {
+        title: "Dome Sensing Piston",
+        desc: "The main force-balancing element: P_dome pushes DOWN (open) while P_tank pushes UP (closed). Because piston area A_d is large, even a small dip in P_tank generates enough downward force to stroke the poppet wider."
+      },
+      sensing_chamber: {
+        title: "Outlet Sensing Chamber",
+        desc: "Regulated GN2 exiting the top of the poppet cartridge fills this cavity directly underneath the sensing piston before exiting down the left vertical passage. This gives the piston instant pressure feedback on P_tank."
+      },
+      poppet_pin: {
+        title: "Poppet Actuator Pin",
+        desc: "Protrudes out the top of the cartridge to contact the underside of the sensing piston. When the piston moves down, it depresses this pin—pushing the conical poppet off its seat."
+      },
+      main_seat: {
+        title: "Conical Poppet & Main Valve Seat",
+        desc: "Forms a variable annular throttle gap A_seat ≈ π·d·x (0 to ~10 mm²). During burn, flow through this narrow gap is choked (M = 1) while lift adjusts automatically. In post-burn blowdown, lift hits 100% and the seat becomes the flow limiter."
+      },
+      return_spring: {
+        title: "Poppet Return Spring",
+        desc: "Pushes the conical poppet UP against the main seat so the cartridge is normally closed at lock-up. Compressing this spring as lift increases is the primary mechanical cause of outlet pressure droop."
+      },
+      balance_seal: {
+        title: "Balanced Poppet Cartridge & Lower Balancing Seal",
+        desc: "The lower cylindrical tail of the poppet has the same seal diameter as the main seat, so high inlet pressure pushes equally up and down on the poppet. That cancels inlet-pressure unbalance as P_COPV falls from 4,200 to 1,600 psig."
+      },
+      inlet_port: {
+        title: "High-Pressure Inlet Port (from 0.141\" Orifice)",
+        desc: "Feeds GN2 from the COPV after passing through the 0.141\" upstream restriction orifice. During blowdown, permanent expansion loss across the orifice drops P_inreg to ~76% of P_COPV."
+      },
+      outlet_port: {
+        title: "Regulated Outlet Port (to Propellant Tanks)",
+        desc: "Connects via the vertical left passage from the outlet sensing chamber to the LOX and IPA ullage lines. When MPVs close, P_tank builds to ~505 psig and locks the regulator shut."
+      }
+    };
+
+    const PRESETS = [
+      {
+        id: "lockup_pre",
+        short: "1. Pre-Burn Lock-Up",
+        sub: "MPVs closed · 4,212 psig",
+        pCopv: 4212,
+        pDome: 500,
+        mode: "closed"
+      },
+      {
+        id: "burn_early",
+        short: "2. Early Burn",
+        sub: "3,900 psig · 22% open",
+        pCopv: 3900,
+        pDome: 500,
+        mode: "burn"
+      },
+      {
+        id: "burn_late",
+        short: "3. Late Burn",
+        sub: "1,719 psig · 60% open",
+        pCopv: 1719,
+        pDome: 500,
+        mode: "burn"
+      },
+      {
+        id: "bd_start",
+        short: "4. Post-Burn Blowdown",
+        sub: "1,614 psig · 100% open",
+        pCopv: 1614,
+        pDome: 500,
+        mode: "blowdown"
+      },
+      {
+        id: "bd_sub500",
+        short: "5. Below Setpoint",
+        sub: "350 psig · still open!",
+        pCopv: 350,
+        pDome: 500,
+        mode: "blowdown"
+      },
+      {
+        id: "bd_unchoke",
+        short: "6. Tail-End Unchoke",
+        sub: "18 psig · subsonic",
+        pCopv: 18,
+        pDome: 500,
+        mode: "blowdown"
+      }
+    ];
+
+    // =========================================================================
+    // PHYSICS SOLVER (Real-gas adjusted N2 compressible network)
+    // =========================================================================
+    function estimateGasTempK(pCopvPsig, mode) {
+      if (mode === "closed") return pCopvPsig > 2500 ? 300 : 240;
+      if (mode === "burn") {
+        // Adiabatic burn cools from ~305 K at 4200 psig to ~232 K at 1700 psig
+        const frac = Math.max(0, Math.min(1, (pCopvPsig - 1600) / 2600));
+        return 232 + frac * 70;
+      }
+      // Post-burn blowdown (wall-coupled trajectory matching 270K_302K_1.0_blowdown.csv)
+      if (pCopvPsig >= 400) {
+        const f = Math.min(1, (pCopvPsig - 400) / 1320);
+        return 174 + f * 58;
+      }
+      // Late blowdown re-warms from wall heat transfer (174 K -> 236 K)
+      const f = Math.max(0, Math.min(1, pCopvPsig / 400));
+      return 236 - f * 62;
+    }
+
+    function zFactor(P_pa, T_k) {
+      // Lightweight N2 compressibility fit around 180-300 K, 0.1-30 MPa
+      const P_mpa = P_pa / 1e6;
+      const b = T_k < 250 ? -0.011 : -0.004;
+      const c = 0.00058;
+      return Math.max(0.82, Math.min(1.18, 1 + b * P_mpa + c * P_mpa * P_mpa));
+    }
+
+    function nozzleMdot(P_up, T0, P_dn, Area) {
+      if (P_dn >= P_up - 1.0 || Area <= 0) return { mdot: 0, choked: false };
+      const Z = zFactor(P_up, T0);
+      const pr = P_dn / P_up;
+      if (pr <= CRIT_RATIO) {
+        const C = Math.sqrt((GAMMA / (Z * R_N2 * T0)) * Math.pow(2 / (GAMMA + 1), (GAMMA + 1) / (GAMMA - 1)));
+        return { mdot: Area * P_up * C, choked: true };
+      }
+      const term = (2 * GAMMA) / (GAMMA - 1) * (Math.pow(pr, 2 / GAMMA) - Math.pow(pr, (GAMMA + 1) / GAMMA));
+      const mdot = Area * P_up * Math.sqrt(Math.max(0, term) / (Z * R_N2 * T0));
+      return { mdot, choked: false };
+    }
+
+    function orifWithRecovery(P_b, T0, P_o, A_orif) {
+      // Isentropic acceleration to P_o + 1D Borda-Carnot momentum recovery to A_LINE
+      const Z = zFactor(P_b, T0);
+      const pr = Math.max(CRIT_RATIO, Math.min(0.999999, P_o / P_b));
+      const T_o = T0 * Math.pow(pr, (GAMMA - 1) / GAMMA);
+      const rho_o = (P_b * pr) / (Z * R_N2 * T_o);
+      const v_o = Math.sqrt(Math.max(0, 2 * (GAMMA / (GAMMA - 1)) * Z * R_N2 * (T0 - T_o)));
+      const mdot = A_orif * rho_o * v_o;
+      let P_d = P_b * pr;
+      let v_d = mdot / Math.max(1e-9, rho_o * A_LINE);
+      for (let i = 0; i < 16; i++) {
+        P_d = P_b * pr + (mdot / A_LINE) * (v_o - v_d);
+        const rho_d = P_d / (Z * R_N2 * T0);
+        v_d = mdot / Math.max(1e-9, rho_d * A_LINE);
+      }
+      return { mdot, P_1: Math.min(P_b, P_d) };
+    }
+
+    function solvePtankFromMdot(mdot, T0, P_hi) {
+      if (mdot <= 1e-8) return P_AMB;
+      if (nozzleMdot(P_hi, T0, P_AMB, A_INJ_EFF).mdot <= mdot) return P_hi;
+      let lo = P_AMB, hi = P_hi;
+      for (let i = 0; i < 28; i++) {
+        const mid = 0.5 * (lo + hi);
+        if (nozzleMdot(mid, T0, P_AMB, A_INJ_EFF).mdot < mdot) lo = mid;
+        else hi = mid;
+      }
+      return 0.5 * (lo + hi);
+    }
+
+    function solveSeriesBlowdown(P_b, T0, A_orif, A_reg) {
+      if (P_b <= P_AMB + 50) {
+        return { mdot: 0, P_inreg: P_AMB, P_tank: P_AMB, orifChk: false, regChk: false, injChk: false };
+      }
+      const P_star = P_b * CRIT_RATIO;
+      const crit = orifWithRecovery(P_b, T0, P_star, A_orif);
+      const Pt_c = solvePtankFromMdot(crit.mdot, T0, P_b);
+      const reg_c = nozzleMdot(crit.P_1, T0, Pt_c, A_reg);
+      if (crit.mdot <= reg_c.mdot) {
+        // Upstream orifice chokes
+        let lo = Math.max(Pt_c + 1, P_AMB + 1), hi = crit.P_1;
+        for (let i = 0; i < 26; i++) {
+          const mid = 0.5 * (lo + hi);
+          if (nozzleMdot(mid, T0, Pt_c, A_reg).mdot < crit.mdot) lo = mid;
+          else hi = mid;
+        }
+        const P_1 = 0.5 * (lo + hi);
+        return {
+          mdot: crit.mdot,
+          P_inreg: P_1,
+          P_tank: Pt_c,
+          orifChk: true,
+          regChk: nozzleMdot(P_1, T0, Pt_c, A_reg).choked,
+          injChk: nozzleMdot(Pt_c, T0, P_AMB, A_INJ_EFF).choked
+        };
+      }
+      // Orifice subsonic, coupled to reg
+      let lo = P_star, hi = P_b * 0.99999;
+      for (let i = 0; i < 30; i++) {
+        const mid = 0.5 * (lo + hi);
+        const st = orifWithRecovery(P_b, T0, mid, A_orif);
+        const Pt = solvePtankFromMdot(st.mdot, T0, P_b);
+        const rm = Pt >= st.P_1 ? 0 : nozzleMdot(st.P_1, T0, Pt, A_reg).mdot;
+        if (st.mdot > rm) lo = mid; // need higher P_o -> less orifice flow
+        else hi = mid;
+      }
+      const P_o = 0.5 * (lo + hi);
+      const st = orifWithRecovery(P_b, T0, P_o, A_orif);
+      const Pt = solvePtankFromMdot(st.mdot, T0, P_b);
+      return {
+        mdot: st.mdot,
+        P_inreg: st.P_1,
+        P_tank: Pt,
+        orifChk: false,
+        regChk: nozzleMdot(st.P_1, T0, Pt, A_reg).choked,
+        injChk: nozzleMdot(Pt, T0, P_AMB, A_INJ_EFF).choked
+      };
+    }
+
+    function simulateState(pCopvPsig, pDomePsig, mode) {
+      const P_b = pCopvPsig * PSI + P_AMB;
+      const T0 = estimateGasTempK(pCopvPsig, mode);
+
+      // Mode 1: MPVs Closed (Lock-up or equalized if P_COPV < P_dome)
+      if (mode === "closed") {
+        const lockedUp = pCopvPsig >= pDomePsig + 5;
+        const pTankPsig = lockedUp ? (pDomePsig + 5) : pCopvPsig;
+        const lift = lockedUp ? 0.0 : (pCopvPsig < pDomePsig ? 1.0 : 0.0);
+        return {
+          mode,
+          pCopvPsig,
+          pDomePsig,
+          pInregPsig: pCopvPsig,
+          pTankPsig,
+          T0,
+          mdot: 0,
+          lift,
+          aSeatMm2: lift * 10.0,
+          prReg: (pTankPsig * PSI + P_AMB) / Math.max(P_AMB, P_b),
+          orifChk: false,
+          regChk: false,
+          injChk: false,
+          regime: lockedUp ? "LOCKED UP (SEALED)" : "EQUALIZED (OPEN, ZERO FLOW)",
+          regimeTone: lockedUp ? "success" : "warning",
+          summary: lockedUp
+            ? `MPVs are closed, so P_tank builds to ${pTankPsig.toFixed(0)} psig, matching the ${pDomePsig} psig dome plus return spring force. The piston lifts off the actuator pin, the conical poppet seals shut (0% lift), and ${pCopvPsig.toLocaleString()} psig stays trapped in the COPV.`
+            : `MPVs are closed, so there is no flow—but because P_COPV (${pCopvPsig.toFixed(0)} psig) is below the ${pDomePsig} psig dome setpoint, the dome pushes the poppet wide open and the tanks simply equalize at ${pTankPsig.toFixed(0)} psig.`
+        };
+      }
+
+      // Mode 2: Nominal Burn (liquid propellants demand ~0.145 -> 0.195 kg/s at P_set)
+      if (mode === "burn") {
+        // Propellant ullage demand scales gently with P_dome and inverse T0 (denser gas when colder)
+        const mdotDemand = (0.145 + 0.055 * (1 - Math.max(0, Math.min(1, (pCopvPsig - 1600) / 2600)))) * (pDomePsig / 500);
+        // Check upstream 0.141" orifice (nominal Cd=0.62) pressure recovery at mdotDemand
+        const orifCrit = orifWithRecovery(P_b, T0, P_b * CRIT_RATIO, A_ORIF_NOM);
+        let pInregPa = P_b;
+        let orifChk = false;
+        let actualMdot = mdotDemand;
+
+        if (orifCrit.mdot <= mdotDemand) {
+          orifChk = true;
+          actualMdot = orifCrit.mdot;
+          pInregPa = orifCrit.P_1;
+        } else {
+          // Find subsonic P_o passing mdotDemand
+          let lo = P_b * CRIT_RATIO, hi = P_b * 0.999999;
+          for (let i = 0; i < 24; i++) {
+            const mid = 0.5 * (lo + hi);
+            if (orifWithRecovery(P_b, T0, mid, A_ORIF_NOM).mdot > mdotDemand) lo = mid;
+            else hi = mid;
+          }
+          pInregPa = orifWithRecovery(P_b, T0, 0.5 * (lo + hi), A_ORIF_NOM).P_1;
+        }
+
+        // Max wide-open regulator capacity into target ~P_dome
+        const pNomOut = Math.min(pInregPa - 10, pDomePsig * PSI + P_AMB);
+        const regMax = nozzleMdot(pInregPa, T0, Math.max(P_AMB, pNomOut), A_REG_MAX);
+        const saturated = actualMdot >= regMax.mdot || pCopvPsig <= pDomePsig;
+
+        if (!saturated) {
+          // Throttling! Compute required lift fraction and droop (~9-10% droop at 100% lift)
+          const lift = Math.max(0.03, Math.min(0.99, actualMdot / Math.max(1e-9, regMax.mdot)));
+          const droopPsi = 0.095 * pDomePsig * lift;
+          const pTankPsig = Math.max(0, pDomePsig - droopPsi);
+          const pTankPa = pTankPsig * PSI + P_AMB;
+          const regState = nozzleMdot(pInregPa, T0, pTankPa, lift * A_REG_MAX);
+          const prReg = pTankPa / pInregPa;
+          const pInregPsig = (pInregPa - P_AMB) / PSI;
+
+          return {
+            mode,
+            pCopvPsig,
+            pDomePsig,
+            pInregPsig,
+            pTankPsig,
+            T0,
+            mdot: actualMdot,
+            lift,
+            aSeatMm2: lift * 10.0,
+            prReg,
+            orifChk,
+            regChk: regState.choked,
+            injChk: false, // Liquid propellants flowing through pintle during burn
+            regime: regState.choked ? "THROTTLING (SEAT CHOKED, SPARE STROKE)" : "THROTTLING (SUBSONIC SEAT)",
+            regimeTone: "primary",
+            summary: `During nominal burn, liquid outflow pulls P_tank down to ${pTankPsig.toFixed(0)} psig (${droopPsi.toFixed(0)} psi droop). That small pressure dip lets the ${pDomePsig} psig dome depress the poppet to ${(lift * 100).toFixed(0)}% lift (${(lift * 10).toFixed(1)} mm²). Gas through that narrow gap IS choked (M = 1, ratio ${prReg.toFixed(2)} < 0.53), but the regulator is NOT flow-limiting because it still has ${(100 - lift * 100).toFixed(0)}% spare stroke left.`
+          };
+        } else {
+          // Regulator saturated (wide open) during burn attempt
+          const bd = solveSeriesBlowdown(P_b, T0, A_ORIF_NOM, A_REG_MAX);
+          const pTankPsig = Math.min(pDomePsig * 0.88, Math.max(0, (pInregPa - P_AMB) / PSI * 0.7));
+          const pTankPa = pTankPsig * PSI + P_AMB;
+          const rNow = nozzleMdot(pInregPa, T0, pTankPa, A_REG_MAX);
+          const pInregPsig = (pInregPa - P_AMB) / PSI;
+          return {
+            mode,
+            pCopvPsig,
+            pDomePsig,
+            pInregPsig,
+            pTankPsig,
+            T0,
+            mdot: rNow.mdot,
+            lift: 1.0,
+            aSeatMm2: 10.0,
+            prReg: pTankPa / Math.max(P_AMB, pInregPa),
+            orifChk,
+            regChk: rNow.choked,
+            injChk: false,
+            regime: "REGULATOR SATURATED (100% WIDE OPEN)",
+            regimeTone: "error",
+            summary: `COPV pressure is too low to meet burn demand at ${pDomePsig} psig. P_tank sags to ${pTankPsig.toFixed(0)} psig, so the ${pDomePsig} psig dome slams the poppet to 100% wide open (10.0 mm²). The regulator is out of stroke and can no longer hold setpoint.`
+          };
+        }
+      }
+
+      // Mode 3: Post-Burn Blowdown (MPVs Open, gas venting through pintle to 0 psig)
+      const bd = solveSeriesBlowdown(P_b, T0, A_ORIF_FAIL, A_REG_MAX);
+      let pInregPsig = Math.max(0, (bd.P_inreg - P_AMB) / PSI);
+      let pTankPsig = Math.max(0, (bd.P_tank - P_AMB) / PSI);
+      let prReg = bd.P_tank / Math.max(P_AMB, bd.P_inreg);
+      let mdotOut = bd.mdot;
+      let orifChk = bd.orifChk;
+      let regChk = bd.regChk;
+      let injChk = bd.injChk;
+      let lift = 1.0;
+
+      // Edge case: if user cranks P_COPV very high & lowers P_dome so wide-open P_tank > P_dome,
+      // the regulator actually throttles to hold P_tank ≈ P_dome instead of going wide open!
+      if (pTankPsig > pDomePsig) {
+        const pTankTargetPa = pDomePsig * PSI + P_AMB;
+        const injFlow = nozzleMdot(pTankTargetPa, T0, P_AMB, A_INJ_EFF);
+        mdotOut = injFlow.mdot;
+        injChk = injFlow.choked;
+        // Find P_inreg for mdotOut through 0.141" orifice
+        let lo = P_b * CRIT_RATIO, hi = P_b * 0.999999;
+        for (let i = 0; i < 24; i++) {
+          const mid = 0.5 * (lo + hi);
+          if (orifWithRecovery(P_b, T0, mid, A_ORIF_FAIL).mdot > mdotOut) lo = mid;
+          else hi = mid;
+        }
+        const st = orifWithRecovery(P_b, T0, 0.5 * (lo + hi), A_ORIF_FAIL);
+        const regMax = nozzleMdot(st.P_1, T0, pTankTargetPa, A_REG_MAX);
+        lift = Math.max(0.05, Math.min(0.99, mdotOut / Math.max(1e-9, regMax.mdot)));
+        pTankPsig = Math.max(0, pDomePsig - 0.08 * pDomePsig * lift);
+        pInregPsig = Math.max(0, (st.P_1 - P_AMB) / PSI);
+        prReg = (pTankPsig * PSI + P_AMB) / Math.max(P_AMB, st.P_1);
+        orifChk = false;
+        regChk = regMax.choked;
+      }
+
+      let regime, regimeTone, summary;
+      if (pCopvPsig <= 1) {
+        regime = "BLOWN DOWN (0 psig AMBIENT)";
+        regimeTone = "muted";
+        summary = `System has completely equalized with ambient atmosphere (0 psig). The ${pDomePsig} psig dome still holds the poppet pinned 100% wide open, but ΔP = 0 so mass flow is zero.`;
+      } else if (lift < 0.995) {
+        regime = "BLOWDOWN: THROTTLING AT LOW DOME SETPOINT";
+        regimeTone = "primary";
+        summary = `At ${pCopvPsig.toLocaleString()} psig COPV pressure and a low ${pDomePsig} psig dome setpoint, wide-open flow would push P_tank above ${pDomePsig} psig—so the regulator actively throttles to ${(lift * 100).toFixed(0)}% lift to hold P_tank ≈ ${pTankPsig.toFixed(0)} psig while venting ${mdotOut.toFixed(3)} kg/s through the choked pintle.`;
+      } else if (regChk && injChk) {
+        regime = "BLOWDOWN: REG SEAT CHOKED & FLOW-LIMITING";
+        regimeTone = "error";
+        summary = pCopvPsig < pDomePsig
+          ? `Even though P_COPV (${pCopvPsig.toFixed(0)} psig) is BELOW the ${pDomePsig} psig setpoint, a pressure-reducing regulator never closes on low inlet pressure! Because P_tank (${pTankPsig.toFixed(1)} psig) << ${pDomePsig} psig, the dome keeps the poppet pinned 100% wide open. Both the 873 seat and the pintle are choked (M = 1), with the 873 seat setting ṁ.`
+          : `MPVs are open to atmosphere, so the large pintle (57.2 mm²) drains P_tank to ${pTankPsig.toFixed(0)} psig << ${pDomePsig} psig, pinning the poppet 100% wide open (10.0 mm²). Permanent expansion loss across the 0.141" orifice drops P_inreg to ${pInregPsig.toFixed(0)} psig (${((pInregPsig/pCopvPsig)*100).toFixed(0)}% of P_COPV), so the 873 seat chokes first and limits overall ṁ. The pintle also chokes (setting P_tank) without limiting ṁ.`;
+      } else if (regChk && !injChk) {
+        regime = "BLOWDOWN: REG CHOKED, PINTLE SUBSONIC";
+        regimeTone = "warning";
+        summary = `P_tank (${pTankPsig.toFixed(1)} psig) has fallen below the ~13.1 psig critical pressure for venting to atmosphere, so the pintle injector is now subsonic. Upstream, P_inreg (${pInregPsig.toFixed(1)} psig) still exceeds ~13.6 psig (ratio ${prReg.toFixed(2)} < 0.528), so the wide-open 873 seat stays choked and continues governing ṁ.`;
+      } else {
+        regime = "TAIL-END BLOWDOWN: ALL SUBSONIC";
+        regimeTone = "warning";
+        summary = `P_inreg (${pInregPsig.toFixed(1)} psig = ${(pInregPsig + 14.7).toFixed(1)} psia) has dropped below ~13.6 psig, raising the absolute pressure ratio P_tank/P_inreg to ${prReg.toFixed(3)} (> 0.528). The 873 regulator seat finally unchokes to subsonic flow while the ${pDomePsig} psig dome keeps it pinned 100% wide open as the COPV finishes bleeding to 0 psig.`;
+      }
+
+      return {
+        mode,
+        pCopvPsig,
+        pDomePsig,
+        pInregPsig,
+        pTankPsig,
+        T0,
+        mdot: mdotOut,
+        lift,
+        aSeatMm2: lift * 10.0,
+        prReg,
+        orifChk,
+        regChk,
+        injChk,
+        regime,
+        regimeTone,
+        summary
+      };
+    }
+
+    // =========================================================================
+    // UI STATE & DOM REFERENCES
+    // =========================================================================
+    let current = { pCopv: 4212, pDome: 500, mode: "closed", presetId: "lockup_pre" };
+    let simResult = simulateState(current.pCopv, current.pDome, current.mode);
+    let animLift = 0; // smoothly interpolated lift [0..1]
+    let seqRunning = false;
+    let seqStartTime = 0;
+    let showCallouts = true;
+
+    const copvSlider = document.getElementById("copvSlider");
+    const domeSlider = document.getElementById("domeSlider");
+    const copvVal = document.getElementById("copvVal");
+    const domeVal = document.getElementById("domeVal");
+    const stateButtonsEl = document.getElementById("stateButtons");
+    const modeBtns = document.querySelectorAll(".mode-btn");
+
+    // Build Preset Buttons
+    PRESETS.forEach(p => {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.dataset.id = p.id;
+      btn.className = "state-btn text-left px-2.5 py-2 rounded-lg border border-[var(--border)] bg-[var(--card)] text-[var(--foreground)] hover:border-[var(--primary)] cursor-pointer";
+      btn.innerHTML = `<div class="text-xs font-semibold leading-tight">${p.short}</div><div class="text-xs opacity-75 mt-0.5 leading-tight">${p.sub}</div>`;
+      btn.addEventListener("click", () => {
+        stopSequence();
+        applyPreset(p);
+      });
+      stateButtonsEl.appendChild(btn);
+    });
+
+    function applyPreset(p) {
+      current = { pCopv: p.pCopv, pDome: p.pDome, mode: p.mode, presetId: p.id };
+      copvSlider.value = p.pCopv;
+      domeSlider.value = p.pDome;
+      updateAll();
+    }
+
+    // Mode toggle buttons
+    modeBtns.forEach(btn => {
+      btn.addEventListener("click", () => {
+        stopSequence();
+        current.mode = btn.dataset.mode;
+        current.presetId = null;
+        updateAll();
+      });
+    });
+
+    copvSlider.addEventListener("input", () => {
+      stopSequence();
+      current.pCopv = Number(copvSlider.value);
+      current.presetId = null;
+      updateAll();
+    });
+
+    domeSlider.addEventListener("input", () => {
+      stopSequence();
+      current.pDome = Number(domeSlider.value);
+      current.presetId = null;
+      updateAll();
+    });
+
+    // Callouts toggle
+    document.getElementById("toggleLabelsBtn").addEventListener("click", (e) => {
+      showCallouts = !showCallouts;
+      document.getElementById("calloutsLayer").style.display = showCallouts ? "" : "none";
+      e.target.textContent = showCallouts ? "Hide Callouts" : "Show Callouts";
+    });
+
+    // Component inspection click/hover
+    function selectPart(partId) {
+      const info = PART_INFO[partId];
+      if (!info) return;
+      document.getElementById("partInfoTitle").textContent = info.title + ":";
+      document.getElementById("partInfoDesc").textContent = info.desc;
+      document.querySelectorAll(".part-hotspot, .callout-label").forEach(el => {
+        el.dataset.selected = el.dataset.part === partId ? "true" : "false";
+      });
+    }
+    document.querySelectorAll(".part-hotspot, .callout-label").forEach(el => {
+      el.addEventListener("click", () => selectPart(el.dataset.part));
+    });
+    selectPart("dome_piston");
+
+    // Full Sequence Animation (Burn 4212 -> 1719 psig, then Post-Burn Blowdown 1719 -> 5 psig)
+    const playSeqBtn = document.getElementById("playSeqBtn");
+    const playIcon = document.getElementById("playIcon");
+    const playLabel = document.getElementById("playLabel");
+
+    function stopSequence() {
+      seqRunning = false;
+      playIcon.textContent = "▶";
+      playLabel.textContent = "Simulate Burn → Blowdown";
+    }
+
+    playSeqBtn.addEventListener("click", () => {
+      if (seqRunning) {
+        stopSequence();
+        return;
+      }
+      seqRunning = true;
+      seqStartTime = performance.now();
+      playIcon.textContent = "■";
+      playLabel.textContent = "Stop Simulation";
+    });
+
+    function stepSequence(now) {
+      if (!seqRunning) return;
+      const elapsed = (now - seqStartTime) / 1000; // 14s total demo cycle
+      if (elapsed < 1.5) {
+        // Pre-burn lockup
+        current = { pCopv: 4212, pDome: 500, mode: "closed", presetId: "lockup_pre" };
+      } else if (elapsed < 6.5) {
+        // Burn phase: 4212 -> 1719 psig
+        const f = (elapsed - 1.5) / 5.0;
+        const p = Math.round(4212 - f * (4212 - 1719));
+        current = { pCopv: p, pDome: 500, mode: "burn", presetId: f < 0.5 ? "burn_early" : "burn_late" };
+      } else if (elapsed < 13.5) {
+        // Post-burn blowdown exponential decay: 1719 -> 6 psig
+        const f = (elapsed - 6.5) / 7.0;
+        const p = Math.round(1719 * Math.exp(-5.6 * f));
+        const pid = p > 500 ? "bd_start" : (p > 25 ? "bd_sub500" : "bd_unchoke");
+        current = { pCopv: Math.max(4, p), pDome: 500, mode: "blowdown", presetId: pid };
+      } else {
+        stopSequence();
+        return;
+      }
+      copvSlider.value = current.pCopv;
+      domeSlider.value = current.pDome;
+      updateAll();
+    }
+
+    // =========================================================================
+    // RENDER & SVG KINEMATICS + FLOW PARTICLES
+    // =========================================================================
+    function formatPsi(v) {
+      if (v >= 100) return `${Math.round(v).toLocaleString()} psig`;
+      if (v >= 10) return `${v.toFixed(1)} psig`;
+      return `${v.toFixed(2)} psig`;
+    }
+
+    function setChokeChip(el, state, mode, isInj) {
+      if (isInj && mode === "burn") {
+        el.textContent = "LIQUID ΔP";
+        el.style.color = "var(--chart-1)";
+        return;
+      }
+      if (mode === "closed" || simResult.mdot < 1e-5) {
+        el.textContent = "NO FLOW";
+        el.style.color = "var(--muted-foreground)";
+        return;
+      }
+      if (state) {
+        el.textContent = "CHOKED M=1";
+        el.style.color = "var(--error)";
+      } else {
+        el.textContent = "SUBSONIC";
+        el.style.color = "var(--success)";
+      }
+    }
+
+    function updateAll() {
+      simResult = simulateState(current.pCopv, current.pDome, current.mode);
+
+      // Update slider readouts
+      copvVal.textContent = formatPsi(current.pCopv);
+      domeVal.textContent = `${current.pDome} psig`;
+
+      // Highlight active preset
+      stateButtonsEl.querySelectorAll("button").forEach(b => {
+        b.dataset.active = b.dataset.id === current.presetId ? "true" : "false";
+      });
+
+      // Highlight active mode button
+      modeBtns.forEach(b => {
+        const active = b.dataset.mode === current.mode;
+        b.style.background = active ? "var(--primary)" : "var(--content)";
+        b.style.color = active ? "var(--primary-foreground)" : "var(--foreground)";
+        b.style.borderColor = active ? "var(--primary)" : "var(--border)";
+      });
+
+      // Mode badge
+      document.getElementById("modeIndicator").textContent = seqRunning ? "Simulating..." : (current.presetId ? "Preset" : "Custom");
+
+      // Regime badge
+      const rb = document.getElementById("regimeBadge");
+      rb.textContent = simResult.regime;
+      const toneMap = {
+        success: "var(--success)",
+        primary: "var(--primary)",
+        warning: "var(--warning)",
+        error: "var(--error)",
+        muted: "var(--muted-foreground)"
+      };
+      const c = toneMap[simResult.regimeTone] || "var(--primary)";
+      rb.style.color = c;
+      rb.style.borderColor = c;
+      rb.style.background = "var(--content)";
+
+      // Choke summary chain
+      const cc = document.getElementById("chokeChainBadge");
+      cc.textContent = `T₀ ≈ ${simResult.T0.toFixed(0)} K`;
+
+      // Numeric readouts
+      document.getElementById("readPinreg").textContent = formatPsi(simResult.pInregPsig);
+      document.getElementById("readPtank").textContent = formatPsi(simResult.pTankPsig);
+      document.getElementById("readMdot").textContent = `${simResult.mdot.toFixed(3)} kg/s`;
+      document.getElementById("readSeat").textContent = `${simResult.aSeatMm2.toFixed(1)} mm²`;
+      document.getElementById("readStroke").textContent = `${Math.round(simResult.lift * 100)}%`;
+      document.getElementById("strokeBar").style.width = `${Math.round(simResult.lift * 100)}%`;
+      document.getElementById("readPratio").textContent =
+        simResult.mdot > 1e-5
+          ? `${simResult.prReg.toFixed(3)} ${simResult.prReg <= CRIT_RATIO ? "≤ 0.528 (M=1)" : "> 0.528"}`
+          : "— (no flow)";
+
+      setChokeChip(document.getElementById("chkOrif"), simResult.orifChk, current.mode, false);
+      setChokeChip(document.getElementById("chkReg"), simResult.regChk, current.mode, false);
+      setChokeChip(document.getElementById("chkInj"), simResult.injChk, current.mode, true);
+
+      // Physics text
+      document.getElementById("physicsSummary").textContent = simResult.summary;
+
+      // SVG labels & tags
+      document.getElementById("svgInReadout").textContent = formatPsi(simResult.pInregPsig);
+      document.getElementById("svgOutReadout").textContent = formatPsi(simResult.pTankPsig);
+      document.getElementById("domePressureTag").textContent = `${current.pDome} psig`;
+      document.getElementById("outletChamberTag").textContent = simResult.pTankPsig >= 1 ? "F_out ↑" : "";
+
+      // Fluid opacity scales softly with pressure
+      const inOp = 0.08 + 0.34 * Math.min(1, simResult.pInregPsig / 2500);
+      const outOp = 0.08 + 0.30 * Math.min(1, simResult.pTankPsig / 550);
+      document.getElementById("mainInletFluid").setAttribute("fill-opacity", inOp.toFixed(2));
+      document.getElementById("zoomInFluid").setAttribute("fill-opacity", inOp.toFixed(2));
+      document.getElementById("mainOutletFluid").setAttribute("fill-opacity", outOp.toFixed(2));
+      document.getElementById("zoomOutFluid").setAttribute("fill-opacity", outOp.toFixed(2));
+    }
+
+    function buildSpringPath(xCenter, yTop, yBot, coils, amp) {
+      let d = `M ${xCenter} ${yTop.toFixed(1)}`;
+      const segs = coils * 2;
+      const dy = (yBot - yTop) / segs;
+      for (let i = 1; i < segs; i++) {
+        const y = yTop + i * dy;
+        const x = xCenter + (i % 2 === 1 ? amp : -amp);
+        d += ` L ${x.toFixed(1)} ${y.toFixed(1)}`;
+      }
+      d += ` L ${xCenter} ${yBot.toFixed(1)}`;
+      return d;
+    }
+
+    // Parametric polyline particle paths (Main body & Zoom cartridge)
+    const MAIN_PATH = [
+      [654, 328], [584, 328], [552, 328], [540, 290], [528, 270],
+      [528, 240], [454, 240], [454, 325], [386, 325]
+    ];
+    const ZOOM_PATH_R = [
+      [246, 223], [218, 223], [214, 160], [204, 126], [198, 92], [198, 66]
+    ];
+    const ZOOM_PATH_L = [
+      [130, 223], [158, 223], [162, 160], [172, 126], [178, 92], [178, 66]
+    ];
+
+    function samplePolyline(pts, t) {
+      let total = 0;
+      const lens = [];
+      for (let i = 0; i < pts.length - 1; i++) {
+        const dx = pts[i + 1][0] - pts[i][0];
+        const dy = pts[i + 1][1] - pts[i][1];
+        const l = Math.hypot(dx, dy);
+        lens.push(l);
+        total += l;
+      }
+      let target = ((t % 1) + 1) % 1 * total;
+      for (let i = 0; i < lens.length; i++) {
+        if (target <= lens[i] || i === lens.length - 1) {
+          const u = lens[i] > 0 ? target / lens[i] : 0;
+          return [
+            pts[i][0] + u * (pts[i + 1][0] - pts[i][0]),
+            pts[i][1] + u * (pts[i + 1][1] - pts[i][1]),
+            i
+          ];
+        }
+        target -= lens[i];
+      }
+      return [pts[0][0], pts[0][1], 0];
+    }
+
+    // Create reusable SVG particle dots
+    const svgNS = "http://www.w3.org/2000/svg";
+    const mainParticlesEl = document.getElementById("mainParticles");
+    const zoomParticlesEl = document.getElementById("zoomParticles");
+
+    const mainDots = Array.from({ length: 14 }, (_, i) => {
+      const c = document.createElementNS(svgNS, "circle");
+      c.setAttribute("r", "3.2");
+      mainParticlesEl.appendChild(c);
+      return { el: c, phase: i / 14 };
+    });
+
+    const zoomDots = Array.from({ length: 12 }, (_, i) => {
+      const c = document.createElementNS(svgNS, "circle");
+      c.setAttribute("r", "3.0");
+      zoomParticlesEl.appendChild(c);
+      return { el: c, phase: (i % 6) / 6, side: i < 6 ? "R" : "L" };
+    });
+
+    let lastTime = performance.now();
+    let flowClock = 0;
+
+    function animate(now) {
+      const dt = Math.min(0.05, (now - lastTime) / 1000);
+      lastTime = now;
+
+      stepSequence(now);
+
+      // Smooth spring-damped motion for piston & poppet lift
+      animLift += (simResult.lift - animLift) * Math.min(1, dt * 11);
+
+      const mainDy = animLift * 11; // piston + embedded poppet shift (px) — exact contact!
+      const zoomDy = animLift * 18; // zoomed poppet shift (px)
+
+      document.getElementById("mainPistonGroup").setAttribute("transform", `translate(0, ${mainDy.toFixed(2)})`);
+      document.getElementById("mainMiniPoppet").setAttribute("transform", `translate(0, ${mainDy.toFixed(2)})`);
+      document.getElementById("zoomPoppetGroup").setAttribute("transform", `translate(0, ${zoomDy.toFixed(2)})`);
+
+      // Expand dome fluid downward with piston
+      const domeBot = (172 + mainDy).toFixed(1);
+      document.getElementById("mainDomeFluid").setAttribute(
+        "d",
+        `M 432 58 L 468 58 L 468 122 L 626 122 L 626 ${domeBot} L 414 ${domeBot} L 414 122 L 432 122 Z`
+      );
+
+      // Scale force arrows slightly with pressures
+      const domeArrowLen = 14 + 14 * Math.min(1, current.pDome / 600);
+      const outArrowLen = 6 + 18 * Math.min(1, simResult.pTankPsig / 550);
+      const pistonTop = 158 + mainDy;
+      const pistonBot = 220 + mainDy;
+      document.getElementById("arrowDomeL").setAttribute("y1", (pistonTop - domeArrowLen - 4).toFixed(1));
+      document.getElementById("arrowDomeL").setAttribute("y2", (pistonTop - 4).toFixed(1));
+      document.getElementById("arrowDomeR").setAttribute("y1", (pistonTop - domeArrowLen - 4).toFixed(1));
+      document.getElementById("arrowDomeR").setAttribute("y2", (pistonTop - 4).toFixed(1));
+      document.getElementById("arrowOutL").setAttribute("y1", Math.min(252, pistonBot + outArrowLen + 4).toFixed(1));
+      document.getElementById("arrowOutL").setAttribute("y2", (pistonBot + 4).toFixed(1));
+      document.getElementById("arrowOutR").setAttribute("y1", Math.min(252, pistonBot + outArrowLen + 4).toFixed(1));
+      document.getElementById("arrowOutR").setAttribute("y2", (pistonBot + 4).toFixed(1));
+
+      // Redraw compressed return spring in Zoom view
+      const springTop = 146 + zoomDy;
+      document.getElementById("zoomSpringL").setAttribute("d", buildSpringPath(162, springTop, 316, 9, 4.5));
+      document.getElementById("zoomSpringR").setAttribute("d", buildSpringPath(214, springTop, 316, 9, 4.5));
+
+      // Update zoomed gap glow & text (exact diagonal throat between seat and cone)
+      const showChokeGlow = simResult.regChk && animLift > 0.03 && simResult.mdot > 1e-4;
+      document.getElementById("zoomSeatGlow").setAttribute("opacity", showChokeGlow ? "1" : "0");
+      document.getElementById("mainSeatGlow").setAttribute("opacity", showChokeGlow ? "1" : "0");
+      const dyG = zoomDy.toFixed(1);
+      document.getElementById("zoomGapLeft").setAttribute("points", `178,121 165,134 165,${(134 + zoomDy).toFixed(1)} 178,${(121 + zoomDy).toFixed(1)}`);
+      document.getElementById("zoomGapRight").setAttribute("points", `198,121 211,134 211,${(134 + zoomDy).toFixed(1)} 198,${(121 + zoomDy).toFixed(1)}`);
+      document.getElementById("zoomGapText").textContent = `Lift: ${Math.round(animLift * 100)}% · ${(animLift * 10).toFixed(1)} mm²`;
+
+      // Animate gas particles
+      const hasFlow = simResult.mdot > 1e-4 && animLift > 0.02;
+      const speed = hasFlow ? (0.14 + Math.min(0.85, simResult.mdot * 2.8)) : 0;
+      flowClock += dt * speed;
+
+      mainDots.forEach(d => {
+        if (!hasFlow) {
+          d.el.setAttribute("opacity", "0");
+          return;
+        }
+        const t = (d.phase + flowClock) % 1;
+        const [x, y, seg] = samplePolyline(MAIN_PATH, t);
+        d.el.setAttribute("cx", x.toFixed(1));
+        d.el.setAttribute("cy", y.toFixed(1));
+        d.el.setAttribute("opacity", "0.9");
+        if (seg === 4 && simResult.regChk) d.el.setAttribute("fill", "var(--error)");
+        else if (seg < 4) d.el.setAttribute("fill", "var(--chart-1)");
+        else d.el.setAttribute("fill", "var(--success)");
+      });
+
+      zoomDots.forEach(d => {
+        if (!hasFlow) {
+          d.el.setAttribute("opacity", "0");
+          return;
+        }
+        const t = (d.phase + flowClock * 1.15) % 1;
+        const pts = d.side === "R" ? ZOOM_PATH_R : ZOOM_PATH_L;
+        const [x, y, seg] = samplePolyline(pts, t);
+        d.el.setAttribute("cx", x.toFixed(1));
+        d.el.setAttribute("cy", y.toFixed(1));
+        d.el.setAttribute("opacity", "0.92");
+        if (seg === 3 && simResult.regChk) d.el.setAttribute("fill", "var(--error)");
+        else if (seg < 3) d.el.setAttribute("fill", "var(--chart-1)");
+        else d.el.setAttribute("fill", "var(--success)");
+      });
+
+      requestAnimationFrame(animate);
+    }
+
+    // Init
+    updateAll();
+    requestAnimationFrame(animate);
+  </script>
+</body>
+</html>

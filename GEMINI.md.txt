@@ -1,7 +1,7 @@
 # Project Rules: Read-Only & Chat-First Workflow
 
 ## Output style
-* Be concise. Don't restate my question or summarize what you just did.
+* Be concise. Don't restate my question or summarize what you just did. Don't unnecessarily sweet-talk
 * For code changes, show only the changed lines or function, plus where to put it. Show each problem and solution together rather than a block of problems and a block of solutions
 
 ## 1. No file edits
