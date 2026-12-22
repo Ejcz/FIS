@@ -3,7 +3,6 @@ import CoolProp.CoolProp as CP
 from scipy import optimize
 import numpy as np
 import matplotlib.pyplot as plt
-import mplcursors
 import csv
 import os
 import re
@@ -25,7 +24,7 @@ P_tmin = (1000 + 14.7) * PSI # Pa, min P into reg
 T_amb = 270            # K adjust: ambient temperature
 V_uLOx = 0.00340       # m^3 nominal
 V_uIPA = 0.00307       # m^3 min
-T_b0 = 302             # K adjust: initial bottle temperature
+T_b0 = 297             # K adjust: initial bottle temperature
 dt = 0.05              # s
 depl_time = max(m_LOx / mdot_LOx, m_IPA / mdot_IPA) # s
 V_max = 29             # L cap on candidate volume
@@ -36,15 +35,16 @@ P_set = (500 + 14.7) * PSI # adjust: regulator setpoint
 D_orifice = 0.141 # in adjust: orifice diameter
 A_orifice = ((D_orifice * 0.0254 / 2) ** 2) * np.pi
 C_df = 0.8   # conservative for PRV failure
-C_dnom = 0.62 # nominal flow, fill pressure calcs
+C_dnom = 0.72 # nominal flow, fill pressure calcs
 A_orifice_eff = A_orifice * C_dnom
 A_orifice_fail = A_orifice * C_df
-LID = 0.26 * 0.0254 # downstream-reg tubing ID in m
+LID = 0.26 * 0.0254 # upstream-reg tubing ID in m
 LA = (LID / 2) ** 2 * np.pi # tubing area
 P_xtol = 1.0        # Pa
 P_tol = 0.1 * PSI   # Pa, 0.1 psi tolerance on expulsion end pressure
 P_lo = P_tmin * 1.1
 fillmargin = 1.0 # adjust: fill margin
+P_b0_override = 4100.0 # psig, set None to use solver (fillmargin * P_min)
 
 # post-burn blowdown parameters (conservative)
 dP_inj = 60.0 * PSI                               # Pa, pintle design dP (400 -> 340 psig)
@@ -134,9 +134,7 @@ def fail_mdot(P_max, T):
     return choke(A_orifice_fail, S, h, P_max)
 
 def solve_recovery(LA, mdot, P_o, v_o, h_0, P_up):
-    S = N2_HP(h_0, P_up).smass()
-    h_o = N2_PS(P_o, S).hmass()
-    v_o = (2 * (h_0 - h_o)) ** 0.5
+    h_o = h_0 - 0.5 * v_o ** 2
     rho_d = N2_HP(h_o, P_o).rhomass()
     v_d = mdot / (rho_d * LA)
     P_d0 = 0.0
@@ -167,7 +165,9 @@ def solve_P_end_eff(S, P_b0):
             if choke(A_orifice_eff, S, h_b, P_b, sonicP) <= mdot:
                 return -1e6 # orifice chokes before P_tmin
             P_th, v_th = solve_throatP(A_orifice_eff, h_b, mdot, S, sonicP, P_b)
-            return solve_recovery(LA, mdot, P_th, v_th, h_b, P_b) - P_tmin
+            P_inreg = solve_recovery(LA, mdot, P_th, v_th, h_b, P_b)
+            T_inreg = N2_HP(h_b, P_inreg).T()
+            return min(P_inreg - P_tmin, (reg_mdot_max(P_inreg, T_inreg) - mdot) * 1e7)
         except (ValueError, ThroatCondenses):
             return -1e6
     if f(P_b0) <= 0:
@@ -215,7 +215,7 @@ def use_bottle(P_b0, V_b, quiet=False, dt_step = dt):
     min_choke_ratio = min_P_inreg = min_reg_ratio = np.inf
     aborted = False
 
-    while (time < depl_time) and (P_inreg > P_tmin):
+    while (P_inreg > P_tmin):
         st = N2_DS(rho_b, S)
         h_b, T_b = st.hmass(), st.T()
         st_in = N2_HP(h_b, P_t)
@@ -242,7 +242,8 @@ def use_bottle(P_b0, V_b, quiet=False, dt_step = dt):
                 P_line_nom, v_line_nom = solve_throatP(LA, h_b, mdot_total, S, sonicP, P_b) # right downstream COPV
                 P_line_fail, v_line_fail = solve_throatP(LA, h_b, mdot_orifice_fail, S, sonicP, P_b)
             P_inreg = solve_recovery(LA, mdot_total, P_throat, v_throat, h_b, P_b)
-            mdot_reg_max = reg_mdot_max(P_inreg, T_b)
+            T_inreg = N2_HP(h_b, P_inreg).T()
+            mdot_reg_max = reg_mdot_max(P_inreg, T_inreg)
             reg_ratio = mdot_reg_max / mdot_total
             min_reg_ratio = min(reg_ratio, min_reg_ratio)
             if reg_ratio < 1:
@@ -285,6 +286,11 @@ def use_bottle(P_b0, V_b, quiet=False, dt_step = dt):
             v_line_noms.append(v_line_nom)
             P_line_fails.append((P_line_fail - P_amb) / PSI)
             v_line_fails.append(v_line_fail)
+        if P_inreg <= P_tmin:
+            break
+        if depl_time - time <= 1e-12:
+            time = depl_time
+            break
 
         step = min(dt_step, depl_time - time)
         m_used += mdot_total * step
@@ -340,17 +346,12 @@ def solve_fill_up(V_b, P_rating):
     out = use_bottle(P_fill, V_b)
     if out is None:
         return (P_min, P_fill, "cooked")
-    # if out["T_bf"] < T_rating:
-    #     if out_hi["T_bf"] < T_rating:
-    #         return (P_min, hi, "cooked")
-    #     try:
-    #         P_fill = optimize.brentq(lambda P: use_bottle(P, V_b, quiet=True)["T_bf"] - T_rating, P_fill, hi, xtol=P_xtol)
-    #     except (ValueError, TypeError):
-    #         return (P_min, hi, "ok")
-    out = use_bottle(P_fill, V_b)
-    if (out["T_bf"] >= T_rating) and (out["time"] >= depl_time) and (out["choke_ratio"] > 1) and (out["P_margin"] > -P_tol):
+    flow_ok = (out["time"] >= depl_time) and (out["choke_ratio"] > 1) and (out["reg_ratio"] > 1) and (out["P_margin"] > -P_tol)
+    if not flow_ok:
+        return (P_min, P_fill, "not ok")
+    if out["T_bf"] >= T_rating:
         return (P_min, P_fill, "good" if out["T_f"] >= T_rating else "ok at burn end")
-    return (P_min, P_fill, "not ok")
+    return (P_min, P_fill, "flow ok (adiabatic T_bf < rating)")
 
 def nozzle_mdot(P_up, h_0, P_dn, Area_eff):
     """Real-gas isentropic flow through a single restriction (choked or subsonic)."""
@@ -424,20 +425,24 @@ def solve_blowdown_network(P_b, h_b, A_orif=A_orifice_fail, A_reg=A_reg_eff, A_i
     _, inj_chk = nozzle_mdot(P_t_now, h_b, P_amb, A_inj)
     return mdot, P_1, P_t_now, False, reg_chk, inj_chk
 
-def simulate_postburn_blowdown(P_start, T_start, V_b, t_start=0.0, T_liner0=None,
+def simulate_postburn_blowdown(P_start, T_start, V_b, t_start=0.0, T_liner0=None, T_cf0=None,
                                dt_bd=0.25, t_max=180.0, P_stop_psig=5.0,
                                A_orif=A_orifice_fail, A_reg=A_reg_eff, A_inj=A_inj_eff):
     """Conservative transient post-burn blowdown to ambient (returns list of row tuples)."""
-    A_in = 0.470
-    A_out = 0.546
-    m_Al, c_Al = 5.5, 896.0          # Al 6061 liner only (ignores ~6.5 kg CF overwrap)
+    A_in, A_out = 0.470, 0.546
+    A_mid = 0.5 * (A_in + A_out)
+    m_Al, c_Al = 5.5, 896.0          # Al 6061 liner
+    m_cf, c_cf = 6.5, 1120.0         # CFRP/epoxy overwrap (Galassi 2014 / NREL H2FillS)
+    k_cf, t_cf = 0.74, 0.005         # W/(m·K) transverse, m (~5 mm overwrap)
     h_in_bd, h_out_bd = 100.0, 15.0  # matches pressurantfill.py
+    G_wc = k_cf * A_mid / (0.5 * t_cf)
+    G_ca = 1.0 / (0.5 * t_cf / (k_cf * A_out) + 1.0 / (h_out_bd * A_out))
 
     N2.update(CP.PT_INPUTS, P_start, T_start)
     m = V_b * N2.rhomass()
     U = m * N2.umass()
-    S_init = N2.smass()
     T_w = min(T_amb, T_b0) if T_liner0 is None else T_liner0
+    T_cf = T_w if T_cf0 is None else T_cf0
     t = t_start
     P_stop = P_stop_psig * PSI + P_amb
 
@@ -452,17 +457,19 @@ def simulate_postburn_blowdown(P_start, T_start, V_b, t_start=0.0, T_liner0=None
 
         rows.append((
             t, t - t_start, (P_g - P_amb) / PSI, (P_inreg - P_amb) / PSI, (P_tank - P_amb) / PSI,
-            T_g, T_w, T_down, m, mdot,
+            T_g, T_w, T_cf, T_down, m, mdot,
             int(orif_chk), int(reg_chk), int(inj_chk),
         ))
         if P_g <= P_stop or mdot <= 1e-6:
             break
 
         Q_gw = h_in_bd * A_in * (T_w - T_g)
-        Q_wa = h_out_bd * A_out * (T_amb - T_w)
+        Q_wc = G_wc * (T_w - T_cf)
+        Q_ca = G_ca * (T_amb - T_cf)
         m -= mdot * dt_bd
         U += (-mdot * h_g + Q_gw) * dt_bd
-        T_w += (-Q_gw + Q_wa) / (m_Al * c_Al) * dt_bd
+        T_w += (-Q_gw - Q_wc) / (m_Al * c_Al) * dt_bd
+        T_cf += (Q_wc + Q_ca) / (m_cf * c_cf) * dt_bd
         t += dt_bd
 
     return rows
@@ -486,6 +493,8 @@ for P_str, V_L, partnum, OD, man, weight in zip(P_candidates, V_candidates, part
     print(f"{man} {partnum} upstream\n")
     try:
         P_min, P_fill, status = solve_fill_up(V_b, min(P_fitting, P_rated))
+        if P_b0_override is not None:
+            P_fill = P_b0_override * PSI + P_amb
         out = use_bottle(P_fill, V_b)
         if out is None:
             print(f"{man} {partnum} skipped")
@@ -496,10 +505,7 @@ for P_str, V_L, partnum, OD, man, weight in zip(P_candidates, V_candidates, part
         results.append(dict(
             part_num=f"{man} {partnum}", OD=float(OD), weight=weight, status=status,
             min_fill=(P_min - P_amb) / PSI, P_fill=(P_fill-P_amb) / PSI, V_L=1000 * V_b,
-            color_bf="lightgreen" if (flow_ok and out["T_bf"] >= T_rating + T_tol) else "salmon",
-            color_f="lightgreen" if (flow_ok and out["T_f"] >= T_rating + T_tol) else "salmon",
-            mdot_fail=fail_mdot(out["P_b0"], out["T_b0"]),
-            out=out,
+            flow_ok=flow_ok, mdot_fail=fail_mdot(out["P_b0"], out["T_b0"]), out=out,
         ))
     except (ValueError, ThroatCondenses) as e:
         print(f"{man} {partnum} skipped: {e}")
@@ -539,11 +545,12 @@ else:
             writer.writerow([r["part_num"], r["OD"], r["min_fill"], r["P_fill"], (o["P_b1"] - P_amb) / PSI, r["V_L"],
                              o["T_b1"], o["T_bf"], o["T_f"], o["fill_mass"], o["m_pres"],
                              o["mdots_LOx_max"], o["mdots_IPA_max"], o["mdots_total_max"],
-                             o["mdots_total"], r["color_f"] == "lightgreen", o["time"], r["weight"],
+                             o["mdots_total"], r["flow_ok"], o["time"], r["weight"],
                              o["Ps"], o["t_choke"], o["t_reg_choke"], r["mdot_fail"]])
 
     # transient CSV for selected COPV
     k_up = find_part(results)
+    bd_rows = None
     if k_up is not None:
         # conservative post-burn blowdown CSV for selected COPV
         o = results[k_up]["out"]
@@ -551,14 +558,15 @@ else:
             o["Ps"][-1] * PSI + P_amb, o["Ts"][-1], results[k_up]["V_L"] / 1000.0,
             t_start=o["time"]
         )
-        csvname_bd = os.path.join(output_dir, f"{T_amb}K_{T_b0}K_{fillmargin}_blowdown.csv")
+        csvname_bd = os.path.join(output_dir, f"{T_amb}K_{T_b0}K_{D_orifice}in_{fillmargin}_blowdown.csv")
         with open(csvname_bd, "w", newline="") as f:
             writer = csv.writer(f)
             writer.writerow(["time_s", "t_blowdown_s", "P_b_psi", "P_inreg_psi", "P_tank_psi",
-                             "T_b_K", "T_liner_K", "T_intank_K", "m_copv_kg",
+                             "T_b_K", "T_liner_K", "T_cf_K", "T_intank_K", "m_copv_kg",
                              "mdot_kg_s", "orif_choked", "reg_choked", "inj_choked"])
             writer.writerows(bd_rows)
-        print(f"Saved {csvname_bd} ({len(bd_rows)} steps, min T_liner={min(r[6] for r in bd_rows):.1f} K)")
+        print(f"Saved {csvname_bd} ({len(bd_rows)} steps, "
+              f"min T_liner={min(r[6] for r in bd_rows):.1f} K, min T_cf={min(r[7] for r in bd_rows):.1f} K)")
         csvname2 = os.path.join(output_dir, f"{T_amb}K_{T_b0}K_{D_orifice}in_{fillmargin}_{safe_name(results[k_up]['part_num'])}_transient.csv")
         with open(csvname2, "w", newline="") as f:
             writer = csv.writer(f)
@@ -572,81 +580,98 @@ else:
                            o["mdots_reg"], o["mdots_LOx"], o["mdots_IPA"]):
                 writer.writerow(row)
 
-    # temperature & feasibility grid from actual use_bottle() transient
-    xs = [r["P_fill"] for r in results]
-    ys = [r["V_L"] for r in results]
-    print("Building contour grid...")
-    P_grid = np.linspace(min(xs) * 0.95, max(xs) * 1.05, 30)
-    V_grid = np.linspace(min(ys) * 0.90, V_max, 30)
-    T_bf_grid = np.full((len(V_grid), len(P_grid)), np.nan)
-    T_f_grid = np.full((len(V_grid), len(P_grid)), np.nan)
-    margin_grid = np.full((len(V_grid), len(P_grid)), -1.0)
+    # PNG 1: Burn transient (P, T, mdots)
+    if k_up is not None:
+        r_up = results[k_up]
+        o = r_up["out"]
+        t_b = o["times"]
 
-    # for i, P_psi in enumerate(P_grid):
-    #     for j, V_L in enumerate(V_grid):
-    #         out = use_bottle(P_psi * PSI + P_amb, V_L / 1000.0, quiet=True, dt_step=0.1)
-    #         if out is None:
-    #             continue
-    #         T_bf_grid[j, i] = out["T_bf"]
-    #         T_f_grid[j, i] = out["T_f"]
-    #         ok_flow = (out["time"] >= depl_time) and (out["choke_ratio"] > 1) and (out["reg_ratio"] > 1) and (out["P_margin"] >= 0)
-    #         if ok_flow:
-    #             margin_grid[j, i] = out["m_excess"]  # smooth > 0 (kg excess)
-    #         else:
-    #             # smooth < 0 (kg deficit for remaining unburned time)
-    #             margin_grid[j, i] = -out["mdots_total"][-1] * max(depl_time - out["time"], 0.0) - max(-out["m_excess"], 0.0)
+        fig_burn = plt.figure(figsize=(13, 6.0), layout="constrained")
+        gs = fig_burn.add_gridspec(4, 2)
+        ax_bp = fig_burn.add_subplot(gs[0:2, 0])
+        ax_bt = fig_burn.add_subplot(gs[2:4, 0], sharex=ax_bp)
+        ax_bm = fig_burn.add_subplot(gs[1:3, 1])
 
-    for i, P_psi in enumerate(P_grid):
-        for j, V_L in enumerate(V_grid):
-            out = use_bottle(P_psi * PSI + P_amb, V_L / 1000.0, quiet=True, dt_step=0.1)
-            if out is None:
-                continue
-            T_bf_grid[j, i] = out["T_bf"]
-            T_f_grid[j, i] = out["T_f"]
-            ok_flow = (out["time"] >= depl_time) and (out["choke_ratio"] > 1) and (out["reg_ratio"] > 1) and (out["P_margin"] >= 0)
-            if ok_flow:
-                margin_grid[j, i] = out["m_excess"]  # smooth > 0 (kg excess)
-            else:
-                # smooth < 0 (kg deficit for remaining unburned time)
-                margin_grid[j, i] = -out["mdots_total"][-1] * max(depl_time - out["time"], 0.0) - max(-out["m_excess"], 0.0)
+        fig_burn.suptitle(
+            f"GN2 COPV burn transient — {r_up['part_num']} ({T_amb}K T_amb, {T_b0}K T_b0, {D_orifice} in, Cd={C_dnom})\n"
+            f"P_b0={r_up['P_fill']:.0f} psig | min chokeR={o['choke_ratio']:.2f} | regR={o['reg_ratio']:.2f} | mdot_fail={r_up['mdot_fail']:.3f} kg/s",
+            fontsize=11, fontweight="bold"
+        )
 
-    # side-by-side consistent maps: Burn-end (T_bf) vs. Expulsion-end (T_f)
-    fig, axes = plt.subplots(1, 2, figsize=(13, 5.5), sharey=True, layout="constrained")
-    fig.suptitle(f"GN2 COPV blowdown sizing ({T_amb}K T_amb {T_b0}K T_b0, {D_orifice} in upstream orifice)",
-                 fontsize=13, fontweight="bold")
+        ax_bp.plot(t_b, o["Ps"], label="COPV")
+        ax_bp.plot(t_b, o["P_inregs"], label="Reg inlet")
+        ax_bp.axhline((P_tmin - P_amb) / PSI, color="red", ls="--", label=f"{(P_tmin - P_amb)/PSI:.0f} psig reg min")
+        ax_bp.set_ylabel("Pressure (psig)")
+        ax_bp.grid(True)
+        ax_bp.legend(fontsize=8, ncol=2, framealpha=0.8)
+        ax_bp.tick_params(labelbottom=False)
 
-    for ax, T_map, cbar_lbl, color_key, title in [
-        (axes[0], T_bf_grid, "T_bf (K)", "color_bf", f"Burn-end temp (T_bf)\nred={T_rating}K, gray={depl_time:.1f}s burn boundary"),
-        (axes[1], T_f_grid,  "T_f (K)",  "color_f",  f"Expulsion-end temp (T_f)\nred={T_rating}K, gray={depl_time:.1f}s burn boundary"),
-    ]:
-        feasible_T = np.where(margin_grid >= 0, T_map, np.nan)
-        if np.any(~np.isnan(T_map)):
-            levels = np.linspace(np.nanmin(T_map), np.nanmax(T_map), 20)
-            cf = ax.contourf(P_grid, V_grid, T_map, levels=levels, cmap="viridis", zorder=0)
-            fig.colorbar(cf, ax=ax, label=cbar_lbl)
-            ax.contour(P_grid, V_grid, np.where(margin_grid >= 0, T_map, np.nan),
-                       levels=[T_rating], colors="red", linewidths=1.5, zorder=2)
-        ax.contourf(P_grid, V_grid, margin_grid, levels=[-1e9, 0.0], colors=["white"], alpha=0.55, zorder=1)
-        ax.contour(P_grid, V_grid, margin_grid, levels=[0.0], colors="gray", linewidths=1.5, zorder=3)
-        sc = ax.scatter(xs, ys, c=[r[color_key] for r in results], edgecolor="white", linewidth=1, s=60, zorder=4)
-        ax.set_xlabel("Fill pressure (psi)")
-        ax.set_title(title, fontsize=10)
-        ax.set_ylim(V_grid[0], V_max)
-        ax.grid(True)
+        ax_bt.plot(t_b, o["Ts"], color="tab:blue", label="COPV gas")
+        ax_bt.plot(t_b, o["Tins"], color="tab:red", label="GN2 into tank")
+        ax_bt.axhline(T_rating, color="tab:blue", ls="--", label=f"{T_rating}K liner limit")
+        ax_bt.axhline(227.6, color="tab:red", ls="--", label="227.6K reg limit")
+        ax_bt.set_xlabel("Burn time (s)")
+        ax_bt.set_ylabel("Temperature (K)")
+        ax_bt.grid(True)
+        ax_bt.legend(fontsize=8, ncol=2, framealpha=0.8)
 
-        cursor = mplcursors.cursor(sc, hover=mplcursors.HoverMode.Transient)
-        @cursor.connect("add")
-        def on_add(sel, rows=results):
-            r = rows[sel.index]
-            o = r["out"]
-            sel.annotation.set_text(
-                f"{r['part_num']}\n{r['OD']:.3f} in OD | {r['V_L']:.2f} L\nstatus: {r['status']}\n"
-                f"{r['P_fill']:.0f} psi full\n{o['T_bf']:.1f} K burn end | {o['T_f']:.1f} K expulsion end\n"
-                f"{o['mdots_LOx_max']:.3f} LOx / {o['mdots_IPA_max']:.3f} IPA / {o['mdots_total_max']:.3f} total kg/s\n"
-                f"{o['time']:.2f} s burn | {o['m_excess']:.3f} kg excess"
-            )
-            sel.annotation.get_bbox_patch().set(fc="lightgreen", alpha=1)
+        mdot_prv = 0.3136940  # kg/s, single Generant HPRV-500SS-T-650
+        ax_bm.plot(t_b, o["mdots_total"], label="mdot demand")
+        ax_bm.plot(t_b, o["mdots_choke"], label="orifice choke")
+        ax_bm.plot(t_b, o["mdots_reg"], label="reg max")
+        ax_bm.plot(t_b, o["mdots_fail"], color="tab:red", label="orifice choke (reg fail)")
+        ax_bm.axhline(2 * mdot_prv, color="purple", label=f"2 Generants ({2*mdot_prv:.3f}kg/s)")
+        ax_bm.set_xlabel("Burn time (s)")
+        ax_bm.set_ylabel("Mass flow (kg/s)")
+        ax_bm.grid(True)
+        ax_bm.legend(fontsize=8, ncol=2, loc="lower center", bbox_to_anchor=(0.5, 1.02), framealpha=0.85)
 
-    axes[0].set_ylabel("Bottle volume (L)")
-    fig.savefig(os.path.join(output_dir, f"{T_amb}K_{T_b0}K_{D_orifice}in.png"), dpi=200)
+        fig_burn.savefig(
+            os.path.join(output_dir, f"{T_amb}K_{T_b0}K_{D_orifice}in_{fillmargin}_burn.png"),
+            dpi=200, bbox_inches="tight"
+        )
+
+    # PNG 2: Post-burn 2-node HT blowdown (P & T)
+    if bd_rows:
+        t_bd = [r[1] for r in bd_rows]
+        P_b = [r[2] for r in bd_rows]
+        P_inreg = [r[3] for r in bd_rows]
+        P_tank = [r[4] for r in bd_rows]
+        T_b = [r[5] for r in bd_rows]
+        T_liner = [r[6] for r in bd_rows]
+        T_cf = [r[7] for r in bd_rows]
+        T_intank = [r[8] for r in bd_rows]
+
+        fig_bd, (ax_p, ax_t) = plt.subplots(
+            2, 1, figsize=(9.5, 5.8), sharex=True, layout="constrained"
+        )
+        fig_bd.suptitle(
+            f"Post-burn 2-node HT blowdown — {results[k_up]['part_num']} ({T_amb}K T_amb, {T_b0}K T_b0, {D_orifice} in)\n"
+            f"min T_g={min(T_b):.1f}K | min T_liner={min(T_liner):.1f}K | min T_cf={min(T_cf):.1f}K | min T_intank={min(T_intank):.1f}K",
+            fontsize=11, fontweight="bold"
+        )
+
+        ax_p.plot(t_bd, P_b, label="COPV")
+        ax_p.plot(t_bd, P_inreg, label="Reg inlet")
+        ax_p.plot(t_bd, P_tank, label="Prop tank") #assuming even flow
+        ax_p.set_ylabel("Pressure (psig)")
+        ax_p.grid(True)
+        ax_p.legend(fontsize=8, ncol=3, framealpha=0.8)
+
+        ax_t.plot(t_bd, T_b, color="tab:blue", label="COPV gas")
+        ax_t.plot(t_bd, T_liner, color="tab:orange", label="Al liner")
+        ax_t.plot(t_bd, T_cf, color="tab:green", label="CF wrap")
+        ax_t.plot(t_bd, T_intank, color="tab:red", label="GN2 into tank")
+        ax_t.axhline(T_rating, color="tab:orange", ls="--", label=f"{T_rating}K liner limit")
+        ax_t.axhline(227.6, color="tab:red", ls="--", label="227.6K reg limit")
+        ax_t.set_xlabel("Time post-burn (s)")
+        ax_t.set_ylabel("Temperature (K)")
+        ax_t.grid(True)
+        ax_t.legend(fontsize=8, ncol=3, framealpha=0.8)
+
+        fig_bd.savefig(
+            os.path.join(output_dir, f"{T_amb}K_{T_b0}K_{D_orifice}in_{fillmargin}_blowdown.png"),
+            dpi=200, bbox_inches="tight"
+        )
+
     plt.show()

@@ -16,17 +16,19 @@ P_target_eq_g = 4100 * PSI #adjust: based on T_amb. target COPV pressure at ambi
 P_set_max = 4300 #adjust: max set pressure
 dP_eq_swap = 25 * PSI #swap tolerance btwn bottle and COPV
 t_swap_s = 15.0 #adjust: pause time between bottle 1 and 2
-t_step_s = 60.0 #adjust: time between setpoint increase
-t_total_min = 15.0 # total sim time (fill + post-fill cooling/warming hold), min
+t_step_s = 60.0 #adjust: time between setpoint increase, old
+t_total_min = 25.0 # total sim time (fill + post-fill cooling/warming hold), min
 
 D_orifice = 0.022                       # in, restriction orifice dia (0.020" if Cd=0.80)
-C_d_orif = 0.65                         # sharp-edged Cd (~0.80 for precision jeweled)
+C_d_orif = 0.72                         # sharp-edged Cd (~0.80 for precision jeweled)
 A_orifice = np.pi * (D_orifice * 0.0254 / 2) ** 2
 A_orifice_eff = C_d_orif * A_orifice    # m^2, effective vena contracta area
 LID = 0.180 * 0.0254                    # m, downstream fill line/hose ID (0.152" for 1/4"x0.049" tube)
 LA = np.pi * (LID / 2) ** 2             # m^2, downstream line area
 P_xtol = 100.0                          # Pa (~0.015 psi) solver tolerance
 P_set_orif_g = 4100.0                   # psig, single KHP pre-set against full Size 500
+P_stop_orif_g = None                    # psig, live COPV shutoff (e.g. 4200.0), or None to fill until t_fill_orif_min
+t_fill_orif_min = 12.0                  # min, max fill time before closing fill valve (or None for t_total_min)
 
 ####################################################################################################
 #BOTTLES AND COPV
@@ -173,13 +175,14 @@ def reg_orifice_mdot(P_b, h_b, P_c, P_set, P_in_ref, mdot_guess=0.0,
         return 0.0, False, P_hi, P_hi, 0.0, 0.0, 0.0
 
     P_m = min(P_b, max(P_c + 10.0, P_setE - droop(mdot_guess)))
-    for _ in range(8):
+    for _ in range(12):
         mdot, choked, P_o, v_o, dP_perm, dP_rec = orifice_flow(P_m, h_b, P_c, Area_eff, line_A)
         P_m_new = min(P_b, max(P_c, P_setE - droop(mdot)))
-        if abs(P_m_new - P_m) < 0.5 * PSI:
-            P_m = P_m_new
+        if abs(P_m_new - P_m) < 0.1 * PSI:
             break
         P_m = 0.5 * (P_m + P_m_new)
+    else:
+        mdot, choked, P_o, v_o, dP_perm, dP_rec = orifice_flow(P_m, h_b, P_c, Area_eff, line_A)
     return mdot, choked, P_m, P_o, v_o, dP_perm, dP_rec
 
 ####################################################################################################
@@ -187,11 +190,13 @@ def reg_orifice_mdot(P_b, h_b, P_c, P_set, P_in_ref, mdot_guess=0.0,
 
 HTC = {"copv_fill": 100, "copv_hold": 100, "copv_amb": 15, #copv_amb is the real bottle neck (low COPV biot's #)
        "bottle_flow": 100, "bottle_hold": 100, "bottle_amb": 5} #come back here (conservative cases)
-C_316SS = 447.0 #J/kgK
-C_COPV = 900.0 #J/kgK
-m_COPV = 12
+C_316SS = 477.0 #J/kgK
+C_Al_COPV, m_Al_COPV = 896.0, 5.5       # J/(kg·K), kg — Al 6061 liner
+C_CF_COPV, m_CF_COPV = 1120.0, 6.5      # J/(kg·K), kg — CFRP/epoxy overwrap (Galassi 2014 / NREL H2FillS)
+k_CF_COPV, t_CF_COPV = 0.74, 0.005      # W/(m·K) transverse, m (~5 mm overwrap)
 SA_outCOPV = 0.546 #come back here: cylinder to ellipsoidal heads
 SA_inCOPV = 0.470 #come back here: ASK BARRY
+SA_midCOPV = 0.5 * (SA_inCOPV + SA_outCOPV)
 
 m_b2 = 121
 SA_out2 = 3.1415*2*0.125*1.3
@@ -203,7 +208,7 @@ def make_vessel(V, m_wall, A_in, A_out, h_in, h_out, m_gas, T0=T_amb, c_w=C_316S
     return dict(V=V, m=m_gas, U=m_gas * N2.umass(), T_w=T0,
                 m_w=m_wall, c_w=c_w, A_in=A_in, A_out=A_out, h_in=h_in, h_out=h_out)
 
-SV_LINDE = 0.8673  # m3/kg, linde catalogue.pdf | p.5
+SV_LINDE = 0.8438  # m3/kg, linde catalogue.pdf | p.2, 5
 #bottle gas mass fixed by Linde catalog contents; pressure set by T_amb
 def bottle_from_contents(V_w, contents_m3, m_wall, A_in, A_out, h_in, h_out,
                          T_now=T_amb, c_w=C_316SS):
@@ -223,10 +228,16 @@ def Q_wall_amb(v):
 def step_vessel(v, dm, dH, dt, h_in=None):
     T_gas, _, _ = gas_state(v)
     Q_gw = Q_gas_wall(v, T_gas, h_in)
-    Q_wa = Q_wall_amb(v)
     v["m"] += dm
     v["U"] += dH + Q_gw * dt
-    v["T_w"] += (-Q_gw + Q_wa) / (v["m_w"] * v["c_w"]) * dt
+    if "T_cf" in v:  # 2-node COPV: Al liner <-> CFRP overwrap <-> ambient
+        Q_wc = v["G_wc"] * (v["T_w"] - v["T_cf"])
+        Q_ca = v["G_ca"] * (T_amb - v["T_cf"])
+        v["T_w"] += (-Q_gw - Q_wc) / (v["m_w"] * v["c_w"]) * dt
+        v["T_cf"] += (Q_wc + Q_ca) / (v["m_cf"] * v["c_cf"]) * dt
+    else:            # 1-node steel Linde bottle
+        Q_wa = Q_wall_amb(v)
+        v["T_w"] += (-Q_gw + Q_wa) / (v["m_w"] * v["c_w"]) * dt
 
 def make_size500(h_in=HTC["bottle_flow"]): # Linde 500: 43 L, 13.70 m3, 121 kg
     return bottle_from_contents(0.043, 13.70, m_b2, SA_in2, SA_out2, h_in, HTC["bottle_amb"])
@@ -237,9 +248,14 @@ def make_sizeHT(h_in=HTC["bottle_flow"]): # Linde HT: 50 L, 11.80 m3, 83 kg
                               2 * np.pi * 0.112 * 1.49, 2 * np.pi * 0.125 * 1.49,
                               h_in, HTC["bottle_amb"])
 
-def make_copv(h_in=HTC["copv_fill"], c_w=C_COPV):
+def make_copv(h_in=HTC["copv_fill"]):
     N2.update(CP.PT_INPUTS, P_amb, T_amb)
-    return make_vessel(0.020, m_COPV, SA_inCOPV, SA_outCOPV, h_in, HTC["copv_amb"], 0.020 * N2.rhomass(), c_w=c_w)
+    v = make_vessel(0.020, m_Al_COPV, SA_inCOPV, SA_outCOPV, h_in, HTC["copv_amb"],
+                    0.020 * N2.rhomass(), c_w=C_Al_COPV)
+    v.update(T_cf=T_amb, m_cf=m_CF_COPV, c_cf=C_CF_COPV,
+             G_wc=k_CF_COPV * SA_midCOPV / (0.5 * t_CF_COPV),
+             G_ca=1.0 / (0.5 * t_CF_COPV / (k_CF_COPV * SA_outCOPV) + 1.0 / (HTC["copv_amb"] * SA_outCOPV)))
+    return v
 
 #target an mdot to throttle to and change setpoint at steps to hit that mdot
 def run_fill_stepped(bottle_makers, P_set0_g=300 * PSI, dP_step_g=P_step * PSI, t_step=t_step_s,
@@ -256,7 +272,7 @@ def run_fill_stepped(bottle_makers, P_set0_g=300 * PSI, dP_step_g=P_step * PSI, 
     _, P_in_ref, _ = gas_state(bottles[0])
     next_step_t = t_step
     hist = {k: [] for k in ("t", "phase", "mdot", "P_set", "bi", "T_b", "T_wb", "P_b", "P_b_eq",
-                            "T_c", "T_wc", "P_c", "P_c_eq")}
+                            "T_c", "T_wc", "T_cf", "P_c", "P_c_eq")}
 
     def log(mdot_now, phase="fill"):
         Tb, Pb, _ = gas_state(bottles[bi])
@@ -269,7 +285,7 @@ def run_fill_stepped(bottle_makers, P_set0_g=300 * PSI, dP_step_g=P_step * PSI, 
         hist["T_b"].append(Tb); hist["T_wb"].append(bottles[bi]["T_w"])
         hist["P_b"].append((Pb - P_amb) / PSI)
         hist["P_b_eq"].append((P_amb_eq(bottles[bi]["m"], bottles[bi]["V"]) - P_amb) / PSI)
-        hist["T_c"].append(Tc); hist["T_wc"].append(copv["T_w"])
+        hist["T_c"].append(Tc); hist["T_wc"].append(copv["T_w"]); hist["T_cf"].append(copv["T_cf"])
         hist["P_c"].append((Pc - P_amb) / PSI)
         hist["P_c_eq"].append((P_amb_eq(copv["m"], copv["V"]) - P_amb) / PSI)
 
@@ -324,7 +340,11 @@ def run_fill_stepped(bottle_makers, P_set0_g=300 * PSI, dP_step_g=P_step * PSI, 
 
 def run_fill_orifice(bottle_makers, P_set_init_g=P_set_orif_g * PSI,
                      Area_eff=A_orifice_eff, line_A=LA,
+                     P_stop_g=None, t_fill_max=None,
                      dP_switch=50 * PSI, t_swap=t_swap_s, t_total=t_total_min * 60.0):
+    if t_fill_max is None:
+        t_fill_max = t_total
+    P_stop_abs = None if P_stop_g is None else P_stop_g + P_amb
     bottles = [fn() for fn in bottle_makers]
     copv = make_copv()
     # KHP knob set once against full last bottle (Size 500) before remote fill starts
@@ -332,7 +352,7 @@ def run_fill_orifice(bottle_makers, P_set_init_g=P_set_orif_g * PSI,
     P_set = P_set_init_g + P_amb
     bi, t, swaps, mdot_prev = 0, 0.0, [], 0.0
     hist = {k: [] for k in ("t", "phase", "mdot", "choked", "P_set", "bi",
-                            "T_b", "T_wb", "P_b", "P_b_eq", "T_c", "T_wc", "P_c", "P_c_eq",
+                            "T_b", "T_wb", "P_b", "P_b_eq", "T_c", "T_wc", "T_cf", "P_c", "P_c_eq",
                             "P_m", "P_o", "v_o", "dP_perm", "dP_rec")}
 
     def log(mdot_now, choked_now, P_m, P_o, v_o, dP_perm, dP_rec, phase="fill"):
@@ -345,7 +365,7 @@ def run_fill_orifice(bottle_makers, P_set_init_g=P_set_orif_g * PSI,
         hist["T_b"].append(Tb); hist["T_wb"].append(bottles[bi]["T_w"])
         hist["P_b"].append((Pb - P_amb) / PSI)
         hist["P_b_eq"].append((P_amb_eq(bottles[bi]["m"], bottles[bi]["V"]) - P_amb) / PSI)
-        hist["T_c"].append(Tc); hist["T_wc"].append(copv["T_w"])
+        hist["T_c"].append(Tc); hist["T_wc"].append(copv["T_w"]); hist["T_cf"].append(copv["T_cf"])
         hist["P_c"].append((Pc - P_amb) / PSI)
         hist["P_c_eq"].append((P_amb_eq(copv["m"], copv["V"]) - P_amb) / PSI)
         hist["P_m"].append((P_m - P_amb) / PSI)
@@ -354,10 +374,13 @@ def run_fill_orifice(bottle_makers, P_set_init_g=P_set_orif_g * PSI,
         hist["dP_perm"].append(dP_perm / PSI)
         hist["dP_rec"].append(dP_rec / PSI)
 
-    while t < t_total:
+    while t < t_fill_max:
         b = bottles[bi]
         Tb, Pb, hb = gas_state(b)
         Tc, Pc, _ = gas_state(copv)
+        if P_stop_abs is not None and Pc >= P_stop_abs:
+            log(0.0, False, Pc, Pc, 0.0, 0.0, 0.0, "fill")
+            break
         if bi + 1 < len(bottles) and (Pb - Pc) < dP_switch:
             swaps.append((t / 60.0, bi, (Pb - P_amb) / PSI, (Pc - P_amb) / PSI))
             for _ in range(int(round(t_swap / dt))):
@@ -380,7 +403,18 @@ def run_fill_orifice(bottle_makers, P_set_init_g=P_set_orif_g * PSI,
                     h_in=copv["h_in"] if flowing else HTC["copv_hold"])
         t += dt
 
-    return dict(t_fill=t, swaps=swaps, T_c_max=max(hist["T_c"]),
+    t_fill = t
+    if not hist["t"] or t_fill - hist["t"][-1] * 60.0 > 1e-9:
+        _, Pc, _ = gas_state(copv)
+        log(0.0, False, Pc, Pc, 0.0, 0.0, 0.0, "hold")
+    while t < t_total:
+        step_vessel(copv, 0.0, 0.0, dt, h_in=HTC["copv_hold"])
+        step_vessel(bottles[bi], 0.0, 0.0, dt, h_in=HTC["bottle_hold"])
+        t += dt
+        _, Pc, _ = gas_state(copv)
+        log(0.0, False, Pc, Pc, 0.0, 0.0, 0.0, "hold")
+
+    return dict(t_fill=t_fill, P_stop_g=P_stop_g, swaps=swaps, T_c_max=max(hist["T_c"]),
                 P_c_max=max(hist["P_c"]), T_b_min=min(hist["T_b"]), hist=hist)
 
 def save_transient_csv(res, filename):
@@ -391,7 +425,7 @@ def save_transient_csv(res, filename):
     path = os.path.join(out_dir, filename)
     header = ["time_s", "time_min", "phase", "active_bottle", "P_set_psig", "mdot_kg_s",
               "P_b_psig", "P_b_eq_psig", "T_b_K", "T_wb_K",
-              "P_c_psig", "P_c_eq_psig", "T_c_K", "T_wc_K"]
+              "P_c_psig", "P_c_eq_psig", "T_c_K", "T_wc_K", "T_cf_K"]
     if has_orif:
         header += ["choked", "P_m_psig", "P_o_psig", "v_o_m_s", "dP_perm_psi", "dP_rec_psi"]
     with open(path, "w", newline="") as f:
@@ -401,7 +435,7 @@ def save_transient_csv(res, filename):
             row = [h["t"][i] * 60.0, h["t"][i], h["phase"][i], h["bi"][i] + 1,
                    h["P_set"][i], h["mdot"][i],
                    h["P_b"][i], h["P_b_eq"][i], h["T_b"][i], h["T_wb"][i],
-                   h["P_c"][i], h["P_c_eq"][i], h["T_c"][i], h["T_wc"][i]]
+                   h["P_c"][i], h["P_c_eq"][i], h["T_c"][i], h["T_wc"][i], h["T_cf"][i]]
             if has_orif:
                 row += [h["choked"][i], h["P_m"][i], h["P_o"][i],
                         h["v_o"][i], h["dP_perm"][i], h["dP_rec"][i]]
@@ -418,20 +452,23 @@ def plot_transient(res, title, png_name):
     if has_orif:
         ax[0].plot(h["t"], h["P_m"], "--", lw=1.0, label="Reg outlet (P_m)")
         ax[0].plot(h["t"], h["P_o"], ":", lw=1.1, label="Orifice throat (P_o)")
-    ax[0].axhline(P_target_eq_g / PSI, color="gray", ls=":", label=f"{P_target_eq_g/PSI:.0f} psig target")
-    ax[0].axvline(res["t_fill"] / 60.0, color="black", lw=0.9, label="End of fill")
+        if res.get("P_stop_g") is not None:
+            ax[0].axhline(res["P_stop_g"] / PSI, color="gray", ls=":", label=f"{res['P_stop_g']/PSI:.0f} psig shutoff")
+    else:
+        ax[0].axhline(P_target_eq_g / PSI, color="gray", ls=":", label=f"{P_target_eq_g/PSI:.0f} psig eq target")
+    ax[0].axvline(res["t_fill"] / 60.0, color="black", lw=0.9)
     ax[0].axhline(4350, color="red", ls=":", label="4350 psi COPV limit")
     ax[0].set_ylabel("Pressure (psig)"); ax[0].grid(True)
     ax[0].legend(fontsize=8, ncol=2, framealpha=0.8)
 
     ax[1].plot(h["t"], h["T_c"], label="COPV gas")
-    ax[1].plot(h["t"], h["T_wc"], label="COPV wall")
-    ax[1].plot(h["t"], h["T_b"], label="Active bottle gas")
-    ax[1].plot(h["t"], h["T_wb"], label="Active bottle wall")
-    ax[1].axhline(338.15, color="red", ls=":", label="338.15K COPV limit")
-    ax[1].axhline(233.15, color="red", ls=":", label="233.15K COPV limit")
-    ax[1].axhline(247.15, color="red", ls=":", label="247.15K FKM glass trans")
-    ax[1].axvline(res["t_fill"] / 60.0, color="black", lw=0.9, label="End of fill")
+    ax[1].plot(h["t"], h["T_wc"], label="COPV liner")
+    ax[1].plot(h["t"], h["T_cf"], label="COPV CF wrap")
+    ax[1].plot(h["t"], h["T_b"], label="Reg GN2")
+    ax[1].axhline(338.15, color="red", ls=":", label="338.15K epoxy limit")
+    ax[1].axhline(233.15, color="red", ls=":", label="233.15K liner limit")
+    ax[1].axhline(247.15, color="red", ls=":", label="247.15K FKM glass")
+    ax[1].axvline(res["t_fill"] / 60.0, color="black", lw=0.9)
     ax[1].set_ylabel("Temperature (K)"); ax[1].grid(True)
     ax[1].legend(fontsize=8, ncol=2, framealpha=0.8)
 
@@ -450,12 +487,13 @@ def plot_transient(res, title, png_name):
     #     ax[2].legend(lines1 + lines2, lbl1 + lbl2, fontsize=8, ncol=3, framealpha=0.8)
 
     ax[-1].set_xlabel("Time (min)")
-    fig.suptitle(title)
+    fig.suptitle(title, fontsize=11)
     out_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), "transient_outputs")
     os.makedirs(out_dir, exist_ok=True)
     fig.savefig(os.path.join(out_dir, png_name), dpi=200)
 
 bottles_cfg = [make_size500, make_size500]
+bottles_tag = "to".join(fn.__name__.removeprefix("make_size") for fn in bottles_cfg)
 
 # 1) Stepped fill
 # res_step = run_fill_stepped(bottles_cfg, P_set0_g=300 * PSI, dP_step_g=P_step * PSI,
@@ -469,14 +507,18 @@ bottles_cfg = [make_size500, make_size500]
 # )
 
 # 2) Fixed-setpoint remote orifice fill
-res_orif = run_fill_orifice(bottles_cfg, P_set_init_g=P_set_orif_g * PSI,
-                            t_swap=t_swap_s, t_total=t_total_min * 60.0)
-save_transient_csv(res_orif, f"{T_amb}K_500to500_orif_{D_orifice:.3f}in_{t_total_min:.0f}min.csv")
+res_orif = run_fill_orifice(
+    bottles_cfg, P_set_init_g=P_set_orif_g * PSI,
+    P_stop_g=None if P_stop_orif_g is None else P_stop_orif_g * PSI,
+    t_fill_max=None if t_fill_orif_min is None else t_fill_orif_min * 60.0,
+    t_swap=t_swap_s, t_total=t_total_min * 60.0,
+)
+save_transient_csv(res_orif, f"{T_amb}K_{bottles_tag}_orif_{D_orifice:.3f}in_{t_total_min:.0f}min.csv")
 plot_transient(
     res_orif,
-    f"GN2 fill @{T_amb}K orifice ({D_orifice:.3f} in, P_set0={P_set_orif_g:.0f} psig) | "
-    f"Tc_max={res_orif['T_c_max']:.1f} K, Pc_max={res_orif['P_c_max']:.0f} psig",
-    f"{T_amb}K_fill_orif_{D_orifice:.3f}in.png",
+    f"GN2 fill @{T_amb}K {bottles_tag} ({D_orifice:.3f} in orifice, P_set={P_set_orif_g:.0f} psig)\n"
+    f"t_fill={res_orif['t_fill']/60:.1f} min, Tc_max={res_orif['T_c_max']:.1f} K, Pc_max={res_orif['P_c_max']:.0f} psig",
+    f"{T_amb}K_{bottles_tag}_orif_{D_orifice:.3f}in.png",
 )
 
 plt.show()

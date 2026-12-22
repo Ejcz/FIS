@@ -1,2 +1,12 @@
-/.venv
-/.vscode
+/.venv/
+/.vscode/
+GEMINI.md.txt
+pdf_tool.py
+/.pdf_cache/
+__pycache__/
+*.pyc
+GEMINI.md*
+pdf_tool.py
+pdfreader.py
+*.gguf
+*.onnx

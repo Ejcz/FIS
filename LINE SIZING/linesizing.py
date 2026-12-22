@@ -5,13 +5,14 @@ import csv
 import ast
 import os
 
-
-P_set = 650*6894.757 #reg setpoint
-P_f = 1.1*P_set #overpressure, less conservative than P_set tho
+PSI = 6894.757
+P_amb = 101325
+P_set = 500*PSI+P_amb #reg setpoint
+P_f = 1.1*650*PSI #overpressure, less conservative than P_set tho
 dt = 0.05 #s
 
-S_y = 25000*6894.757 #yield strength
-UTS = 70000*6894.757 #UTS
+S_y = 25000*PSI #yield strength
+UTS = 70000*PSI #UTS
 
 #adjust: dimensions in inches
 OD_up = 0.5
@@ -24,6 +25,7 @@ ID_down = OD_down-2*t_down
 rho_oks = []
 COPVs = []
 machs = []
+fail_machs = []
 up_SF_ys = []
 up_SF_bs = []
 down_SF_ys = []
@@ -68,12 +70,14 @@ if not filename.endswith(".csv"):
 filepath = filedir + filename
 
 mdots_raw = readCSV(filepath, "all_mdots_kg_s")
-T_b1s = readCSV(filepath, "T_b1_K") #come back here
+Ps_raw = readCSV(filepath, "Ps_psi")
+T_b1s = readCSV(filepath, "T_b1_K")
 P_b0s = readCSV(filepath, "P_b0_psi")
 P_b1s = readCSV(filepath, "P_b1_psi")
 V_bs = readCSV(filepath, "V_b_L")
 m_fills = readCSV(filepath, "fill_mass_kg")
 m_presses = readCSV(filepath, "press_mass_kg")
+mdots_fail = readCSV(filepath, "mdot_fail_kg_s")
 COPVs = readCSV(filepath, "Part_num")
 
 up_area, up_P_y, up_P_b = size(OD_up, ID_up)
@@ -85,42 +89,45 @@ for i in range(len(COPVs)):
 
     COPV = COPVs[i]
     mdots = ast.literal_eval(mdots_raw[i])
+    Ps = ast.literal_eval(Ps_raw[i])
     T_b1 = float(T_b1s[i])
-    P_b0 = float(P_b0s[i])*6894.757
-    P_b1 = float(P_b1s[i])*6894.757
-    V_b = float(V_bs[i])/1000
+    P_b0 = float(P_b0s[i]) * PSI          # Pa gauge (for hoop SF)
+    P_b1 = float(P_b1s[i]) * PSI + P_amb  # Pa abs (for CoolProp)
     S_b0 = propssi("S", "P", P_b1, "T", T_b1, "nitrogen") #come back here
-    m_b = float(m_fills[i]) - float(m_presses[i])
 
-    for mdot in mdots:
+    for P_bot_g, mdot in zip(Ps, mdots):
         #upstream
-        rho_b = m_b/V_b
-        P_bot = propssi("P", "S", S_b0, "D", rho_b, "nitrogen")
-        h_0 = propssi("HMASS", "S", S_b0, "D", rho_b, "nitrogen") #flow across reg is nonisentropic but is isenthalpic
+        P_bot = P_bot_g * PSI + P_amb
+        h_0 = propssi("HMASS", "S", S_b0, "P", P_bot, "nitrogen") #flow across reg is nonisentropic but is isenthalpic
         up_machs.append(calcMach(P_bot, h_0, S_b0, mdot, up_area))
 
         #downstream
         S_down = propssi("S", "HMASS", h_0, "P", P_set, "nitrogen") #no fanno flow btw. come back here
         down_machs.append(calcMach(P_set, h_0, S_down, mdot, down_area))
         #rho_d = propssi("D", "P", P_set, "T", , "nitrogen")
-        
-        m_b -= mdot*dt
+
     machs.append([max(up_machs),max(down_machs)])
+    # reg failure (worst-case choked orifice at P_b0)
+    mdot_fail = float(mdots_fail[i])
+    P_b0_abs = P_b0 + P_amb
+    h_b0 = propssi("HMASS", "S", S_b0, "P", P_b0_abs, "nitrogen")
+    up_fail_mach = calcMach(P_b0_abs, h_b0, S_b0, mdot_fail, up_area)
+    S_down_fail = propssi("S", "HMASS", h_b0, "P", P_set, "nitrogen") # conservative at P_set; use P_f + P_amb for steady PRV relief
+    down_fail_mach = calcMach(P_set, h_b0, S_down_fail, mdot_fail, down_area)
+    fail_machs.append([up_fail_mach, down_fail_mach])
+
     up_SF_ys.append(up_P_y/P_b0)
     up_SF_bs.append(up_P_b/P_b0)
     down_SF_ys.append(down_P_y/P_f)
     down_SF_bs.append(down_P_b/P_f)
 
-T_amb = filename[0:3]
-T_b0 = filename[5:8]
-margin = filename[18:]
+stem = os.path.splitext(filename)[0]
 output_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), "outputs")
 os.makedirs(output_dir, exist_ok=True)
-csvname = os.path.join(output_dir, f"{T_amb}K_{T_b0}K_{margin}_{OD_up}in_{t_up}in_{OD_down}in_{t_down}in.csv")
+csvname = os.path.join(output_dir, f"{stem}_{OD_up}in_{t_up}in_{OD_down}in_{t_down}in.csv")
 with open(csvname, "w", newline="") as f:
     writer = csv.writer(f)
-    writer.writerow(["Part_num", "up_mach", "down_mach", "up_SF_y", "up_SF_b", "down_SF_y", "down_SF_b"])
+    writer.writerow(["Part_num", "up_mach", "down_mach", "up_fail_mach", "down_fail_mach", "up_SF_y", "up_SF_b", "down_SF_y", "down_SF_b"])
     for i in range(len(COPVs)): #come back here
-        writer.writerow([COPVs[i], machs[i][0], machs[i][1], up_SF_ys[i], up_SF_bs[i], down_SF_ys[i], down_SF_bs[i]])
-
+        writer.writerow([COPVs[i], machs[i][0], machs[i][1], fail_machs[i][0], fail_machs[i][1], up_SF_ys[i], up_SF_bs[i], down_SF_ys[i], down_SF_bs[i]])
 
