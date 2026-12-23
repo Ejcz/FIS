@@ -21,10 +21,10 @@ mdot_IPA = 0.932       # kg/s
 m_IPA = 9.82           # kg, max
 P_t = (500 + 14.7) * PSI     # Pa, post-reg P
 P_tmin = (1000 + 14.7) * PSI # Pa, min P into reg
-T_amb = 270            # K adjust: ambient temperature
+T_amb = 315            # K adjust: ambient temperature
 V_uLOx = 0.00340       # m^3 nominal
 V_uIPA = 0.00307       # m^3 min
-T_b0 = 297             # K adjust: initial bottle temperature
+T_b0 = 342             # K adjust: initial bottle temperature
 dt = 0.05              # s
 depl_time = max(m_LOx / mdot_LOx, m_IPA / mdot_IPA) # s
 V_max = 29             # L cap on candidate volume
@@ -44,7 +44,7 @@ P_xtol = 1.0        # Pa
 P_tol = 0.1 * PSI   # Pa, 0.1 psi tolerance on expulsion end pressure
 P_lo = P_tmin * 1.1
 fillmargin = 1.0 # adjust: fill margin
-P_b0_override = 4100.0 # psig, set None to use solver (fillmargin * P_min)
+P_b0_override = 3600.0 # psig, set None to use solver (fillmargin * P_min)
 
 # post-burn blowdown parameters (conservative)
 dP_inj = 60.0 * PSI                               # Pa, pintle design dP (400 -> 340 psig)

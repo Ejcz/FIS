@@ -9,7 +9,7 @@ import os
 #constants
 PSI = 6894.757
 SCFM = 5.475e-4 #kg/s to SCFM @294.3K and 14.7 psia
-T_amb, P_amb = 270, 101325 #adjust: T_amb
+T_amb, P_amb = 295, 101325 #adjust: T_amb
 dt = 0.25
 P_step = 300
 P_target_eq_g = 4100 * PSI #adjust: based on T_amb. target COPV pressure at ambient temp equilibrium (psig)
@@ -17,7 +17,7 @@ P_set_max = 4300 #adjust: max set pressure
 dP_eq_swap = 25 * PSI #swap tolerance btwn bottle and COPV
 t_swap_s = 15.0 #adjust: pause time between bottle 1 and 2
 t_step_s = 60.0 #adjust: time between setpoint increase, old
-t_total_min = 25.0 # total sim time (fill + post-fill cooling/warming hold), min
+t_total_min = 15.0 # total sim time (fill + post-fill cooling/warming hold), min
 
 D_orifice = 0.022                       # in, restriction orifice dia (0.020" if Cd=0.80)
 C_d_orif = 0.72                         # sharp-edged Cd (~0.80 for precision jeweled)
@@ -26,9 +26,11 @@ A_orifice_eff = C_d_orif * A_orifice    # m^2, effective vena contracta area
 LID = 0.180 * 0.0254                    # m, downstream fill line/hose ID (0.152" for 1/4"x0.049" tube)
 LA = np.pi * (LID / 2) ** 2             # m^2, downstream line area
 P_xtol = 100.0                          # Pa (~0.015 psi) solver tolerance
-P_set_orif_g = 4100.0                   # psig, single KHP pre-set against full Size 500
-P_stop_orif_g = None                    # psig, live COPV shutoff (e.g. 4200.0), or None to fill until t_fill_orif_min
-t_fill_orif_min = 12.0                  # min, max fill time before closing fill valve (or None for t_total_min)
+P_set_orif_g = 3800.0                   # psig, single KHP pre-set against full Size 6K
+P_stop_orif_g = 3800                    # psig, live COPV shutoff (e.g. 4200.0), or None to fill until t_fill_orif_min
+t_fill_orif_min = 12.0                  # min, bulk fill end (cutoff if trickle_fill=False, else start of trickle phase)
+trickle_fill = False                     # keep bottle connected after t_fill to top off as COPV cools
+t_trickle_end_min = None                # min, close fill valve after trickle (None = trickle until t_total_min)
 
 ####################################################################################################
 #BOTTLES AND COPV
@@ -198,17 +200,17 @@ SA_outCOPV = 0.546 #come back here: cylinder to ellipsoidal heads
 SA_inCOPV = 0.470 #come back here: ASK BARRY
 SA_midCOPV = 0.5 * (SA_inCOPV + SA_outCOPV)
 
-m_b2 = 121
-SA_out2 = 3.1415*2*0.125*1.3
-SA_in2 = 3.1415*2*0.1085*1.3
+# Linde US cylinder geometry (lindedirect.com: 6K = DOT-3AA-6000, 4K = DOT-E 9421-4500; cyl + hemi dome + flat base)
+m_6K, SA_out_6K, SA_in_6K = 137.44, 1.052, 0.854   # kg, m^2 — 10.0" x 51.0" (no cap), 42.48 L, r_i~0.1071 m
+m_4K, SA_out_4K, SA_in_4K = 65.77, 0.970, 0.893    # kg, m^2 — 9.25" x 51.0" (no cap), 45.59 L, r_i~0.1098 m
 
-#take vessel dimensions and define initial state. all assumed to have C roughly = 316SS
+#take vessel dimensions and define initial state. all assumed to have C roughly = 316SS (~477 J/kgK for 4130X Cr-Mo too)
 def make_vessel(V, m_wall, A_in, A_out, h_in, h_out, m_gas, T0=T_amb, c_w=C_316SS):
     N2.update(CP.DmassT_INPUTS, m_gas / V, T0)
     return dict(V=V, m=m_gas, U=m_gas * N2.umass(), T_w=T0,
                 m_w=m_wall, c_w=c_w, A_in=A_in, A_out=A_out, h_in=h_in, h_out=h_out)
 
-SV_LINDE = 0.8438  # m3/kg, linde catalogue.pdf | p.2, 5
+SV_LINDE = 0.8438  # m3/kg @ 15 C, 1 atm (matches Linde US m3 and cf @ 70 F)
 #bottle gas mass fixed by Linde catalog contents; pressure set by T_amb
 def bottle_from_contents(V_w, contents_m3, m_wall, A_in, A_out, h_in, h_out,
                          T_now=T_amb, c_w=C_316SS):
@@ -239,14 +241,12 @@ def step_vessel(v, dm, dH, dt, h_in=None):
         Q_wa = Q_wall_amb(v)
         v["T_w"] += (-Q_gw + Q_wa) / (v["m_w"] * v["c_w"]) * dt
 
-def make_size500(h_in=HTC["bottle_flow"]): # Linde 500: 43 L, 13.70 m3, 121 kg
-    return bottle_from_contents(0.043, 13.70, m_b2, SA_in2, SA_out2, h_in, HTC["bottle_amb"])
+def make_size6K(h_in=HTC["bottle_flow"]): # Linde US 6K (CGA-677): 42.48 L, 13.53 m3 (488 cf), 137.44 kg
+    return bottle_from_contents(0.04248, 13.53, m_6K, SA_in_6K, SA_out_6K, h_in, HTC["bottle_amb"])
 
-#bottle 1 (HT)
-def make_sizeHT(h_in=HTC["bottle_flow"]): # Linde HT: 50 L, 11.80 m3, 83 kg
-    return bottle_from_contents(0.050, 11.80, 83.0,
-                              2 * np.pi * 0.112 * 1.49, 2 * np.pi * 0.125 * 1.49,
-                              h_in, HTC["bottle_amb"])
+#bottle 1 (4K)
+def make_size4K(h_in=HTC["bottle_flow"]): # Linde US 4K (CGA-680): 45.59 L, 11.92 m3 (430 cf), 65.77 kg
+    return bottle_from_contents(0.04559, 11.92, m_4K, SA_in_4K, SA_out_4K, h_in, HTC["bottle_amb"])
 
 def make_copv(h_in=HTC["copv_fill"]):
     N2.update(CP.PT_INPUTS, P_amb, T_amb)
@@ -341,13 +341,14 @@ def run_fill_stepped(bottle_makers, P_set0_g=300 * PSI, dP_step_g=P_step * PSI, 
 def run_fill_orifice(bottle_makers, P_set_init_g=P_set_orif_g * PSI,
                      Area_eff=A_orifice_eff, line_A=LA,
                      P_stop_g=None, t_fill_max=None,
+                     trickle=False, t_trickle_end=None,
                      dP_switch=50 * PSI, t_swap=t_swap_s, t_total=t_total_min * 60.0):
     if t_fill_max is None:
         t_fill_max = t_total
     P_stop_abs = None if P_stop_g is None else P_stop_g + P_amb
     bottles = [fn() for fn in bottle_makers]
     copv = make_copv()
-    # KHP knob set once against full last bottle (Size 500) before remote fill starts
+    # KHP knob set once against full last bottle (Size 6K) before remote fill starts
     _, P_in_ref, _ = gas_state(bottles[-1])
     P_set = P_set_init_g + P_amb
     bi, t, swaps, mdot_prev = 0, 0.0, [], 0.0
@@ -404,9 +405,41 @@ def run_fill_orifice(bottle_makers, P_set_init_g=P_set_orif_g * PSI,
         t += dt
 
     t_fill = t
-    if not hist["t"] or t_fill - hist["t"][-1] * 60.0 > 1e-9:
+    t_cutoff = t_fill
+    if trickle:
+        t_cutoff = t_total if t_trickle_end is None else min(t_total, max(t_fill, t_trickle_end))
+        while t < t_cutoff:
+            b = bottles[bi]
+            Tb, Pb, hb = gas_state(b)
+            Tc, Pc, _ = gas_state(copv)
+            if bi + 1 < len(bottles) and (Pb - Pc) < dP_switch:
+                swaps.append((t / 60.0, bi, (Pb - P_amb) / PSI, (Pc - P_amb) / PSI))
+                for _ in range(int(round(t_swap / dt))):
+                    log(0.0, False, Pc, Pc, 0.0, 0.0, 0.0, "swap")
+                    step_vessel(copv, 0.0, 0.0, dt, h_in=HTC["copv_hold"])
+                    step_vessel(b, 0.0, 0.0, dt, h_in=HTC["bottle_hold"])
+                    t += dt
+                bi += 1
+                mdot_prev = 0.0
+                continue
+            if P_stop_abs is not None and Pc >= P_stop_abs:
+                mdot, choked, P_m, P_o, v_o, dP_perm, dP_rec = 0.0, False, Pc, Pc, 0.0, 0.0, 0.0
+            else:
+                mdot, choked, P_m, P_o, v_o, dP_perm, dP_rec = reg_orifice_mdot(
+                    Pb, hb, Pc, P_set, P_in_ref, mdot_prev, Area_eff, line_A)
+            mdot_prev = mdot
+            flowing = mdot > 1e-5
+            log(mdot, choked, P_m, P_o, v_o, dP_perm, dP_rec, "trickle")
+            step_vessel(b, -mdot * dt, -mdot * hb * dt, dt,
+                        h_in=b["h_in"] if flowing else HTC["bottle_hold"])
+            step_vessel(copv, +mdot * dt, +mdot * hb * dt, dt,
+                        h_in=copv["h_in"] if flowing else HTC["copv_hold"])
+            t += dt
+        t_cutoff = t
+
+    if not hist["t"] or t - hist["t"][-1] * 60.0 > 1e-9:
         _, Pc, _ = gas_state(copv)
-        log(0.0, False, Pc, Pc, 0.0, 0.0, 0.0, "hold")
+        log(0.0, False, Pc, Pc, 0.0, 0.0, 0.0, "trickle" if (trickle and t >= t_total - 1e-9) else "hold")
     while t < t_total:
         step_vessel(copv, 0.0, 0.0, dt, h_in=HTC["copv_hold"])
         step_vessel(bottles[bi], 0.0, 0.0, dt, h_in=HTC["bottle_hold"])
@@ -414,8 +447,8 @@ def run_fill_orifice(bottle_makers, P_set_init_g=P_set_orif_g * PSI,
         _, Pc, _ = gas_state(copv)
         log(0.0, False, Pc, Pc, 0.0, 0.0, 0.0, "hold")
 
-    return dict(t_fill=t_fill, P_stop_g=P_stop_g, swaps=swaps, T_c_max=max(hist["T_c"]),
-                P_c_max=max(hist["P_c"]), T_b_min=min(hist["T_b"]), hist=hist)
+    return dict(t_fill=t_fill, trickle=trickle, t_cutoff=t_cutoff, P_stop_g=P_stop_g, swaps=swaps,
+                T_c_max=max(hist["T_c"]), P_c_max=max(hist["P_c"]), T_b_min=min(hist["T_b"]), hist=hist)
 
 def save_transient_csv(res, filename):
     h = res["hist"]
@@ -456,7 +489,10 @@ def plot_transient(res, title, png_name):
             ax[0].axhline(res["P_stop_g"] / PSI, color="gray", ls=":", label=f"{res['P_stop_g']/PSI:.0f} psig shutoff")
     else:
         ax[0].axhline(P_target_eq_g / PSI, color="gray", ls=":", label=f"{P_target_eq_g/PSI:.0f} psig eq target")
-    ax[0].axvline(res["t_fill"] / 60.0, color="black", lw=0.9)
+    t_fill_lbl = "Fill --> trickle" if res.get("trickle") else "Valve cutoff"
+    ax[0].axvline(res["t_fill"] / 60.0, color="black", lw=0.9, label=t_fill_lbl)
+    if res.get("trickle") and res.get("t_cutoff", res["t_fill"]) < h["t"][-1] * 60.0 - 1e-6:
+        ax[0].axvline(res["t_cutoff"] / 60.0, color="black", ls="--", lw=0.9, label="Trickle cutoff")
     ax[0].axhline(4350, color="red", ls=":", label="4350 psi COPV limit")
     ax[0].set_ylabel("Pressure (psig)"); ax[0].grid(True)
     ax[0].legend(fontsize=8, ncol=2, framealpha=0.8)
@@ -468,7 +504,10 @@ def plot_transient(res, title, png_name):
     ax[1].axhline(338.15, color="red", ls=":", label="338.15K epoxy limit")
     ax[1].axhline(233.15, color="red", ls=":", label="233.15K liner limit")
     ax[1].axhline(247.15, color="red", ls=":", label="247.15K FKM glass")
+    #orifice goes to -65F/219K so it's fine
     ax[1].axvline(res["t_fill"] / 60.0, color="black", lw=0.9)
+    if res.get("trickle") and res.get("t_cutoff", res["t_fill"]) < h["t"][-1] * 60.0 - 1e-6:
+        ax[1].axvline(res["t_cutoff"] / 60.0, color="black", ls="--", lw=0.9)
     ax[1].set_ylabel("Temperature (K)"); ax[1].grid(True)
     ax[1].legend(fontsize=8, ncol=2, framealpha=0.8)
 
@@ -492,13 +531,13 @@ def plot_transient(res, title, png_name):
     os.makedirs(out_dir, exist_ok=True)
     fig.savefig(os.path.join(out_dir, png_name), dpi=200)
 
-bottles_cfg = [make_size500, make_size500]
+bottles_cfg = [make_size4K, make_size4K]
 bottles_tag = "to".join(fn.__name__.removeprefix("make_size") for fn in bottles_cfg)
 
 # 1) Stepped fill
 # res_step = run_fill_stepped(bottles_cfg, P_set0_g=300 * PSI, dP_step_g=P_step * PSI,
 #                             t_step=t_step_s, t_swap=t_swap_s, t_total=t_total_min * 60.0)
-# save_transient_csv(res_step, f"{T_amb}K_HTto500_{P_step}psi_{t_step_s}s_{t_total_min:.0f}min.csv")
+# save_transient_csv(res_step, f"{T_amb}K_4Kto6K_{P_step}psi_{t_step_s}s_{t_total_min:.0f}min.csv")
 # plot_transient(
 #     res_step,
 #     f"GN2 fill @{T_amb}K stepped (+{P_step} psi/{t_step_s}s) | t_fill={res_step['t_fill']/60:.1f} min, "
@@ -511,14 +550,18 @@ res_orif = run_fill_orifice(
     bottles_cfg, P_set_init_g=P_set_orif_g * PSI,
     P_stop_g=None if P_stop_orif_g is None else P_stop_orif_g * PSI,
     t_fill_max=None if t_fill_orif_min is None else t_fill_orif_min * 60.0,
+    trickle=trickle_fill,
+    t_trickle_end=None if t_trickle_end_min is None else t_trickle_end_min * 60.0,
     t_swap=t_swap_s, t_total=t_total_min * 60.0,
 )
-save_transient_csv(res_orif, f"{T_amb}K_{bottles_tag}_orif_{D_orifice:.3f}in_{t_total_min:.0f}min.csv")
+trickle_tag = "_trickle" if trickle_fill else ""
+trickle_txt = f", trickle to {res_orif['t_cutoff']/60:.1f} min" if trickle_fill else ""
+save_transient_csv(res_orif, f"{T_amb}K_{bottles_tag}_orif_{D_orifice:.3f}in{trickle_tag}_{t_total_min:.0f}min.csv")
 plot_transient(
     res_orif,
     f"GN2 fill @{T_amb}K {bottles_tag} ({D_orifice:.3f} in orifice, P_set={P_set_orif_g:.0f} psig)\n"
-    f"t_fill={res_orif['t_fill']/60:.1f} min, Tc_max={res_orif['T_c_max']:.1f} K, Pc_max={res_orif['P_c_max']:.0f} psig",
-    f"{T_amb}K_{bottles_tag}_orif_{D_orifice:.3f}in.png",
+    f"t_fill={res_orif['t_fill']/60:.1f} min{trickle_txt}, Tc_max={res_orif['T_c_max']:.1f} K, Pc_max={res_orif['P_c_max']:.0f} psig",
+    f"{T_amb}K_{bottles_tag}_orif_{D_orifice:.3f}in{trickle_tag}.png",
 )
 
 plt.show()
